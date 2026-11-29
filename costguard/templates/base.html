@@ -31,4 +31,4 @@
 <body><header><a href="/"><strong>CostGuard</strong></a><nav>
   <a href="/">Overview</a><a href="/observability">Observability</a><a href="/investigations">Investigations</a><a href="/connections">Connections</a><a href="/experiments">Experiments</a>
   <a href="/reports">Reports</a><a href="/scenarios">Scenarios</a><a href="/docs">API</a>
-</nav></header><main>{% block content %}{% endblock %}</main></body></html>
+</nav></header><main>{% if not db_online() %}<div class="notice" role="alert"><strong>Database unavailable.</strong> Saved runs, reports and jobs cannot be shown or created until Postgres is reachable (check <code>DATABASE_URL</code>). Nothing on this page is placeholder data.</div>{% endif %}{% block content %}{% endblock %}</main></body></html>

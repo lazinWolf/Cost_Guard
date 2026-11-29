@@ -1,8 +1,9 @@
+# The image is built from this repository's Dockerfile. "costguard:latest" resolves through the
+# ImageStream on OpenShift; on other clusters push it to a registry and set the image here.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: costguard-api
-  namespace: costguard
   labels:
     app: costguard
     tier: api
@@ -18,9 +19,21 @@ spec:
         app: costguard
         tier: api
     spec:
+      initContainers:
+        # Same as Compose: bring the schema up to date before serving (idempotent).
+        - name: migrate
+          image: costguard:latest
+          imagePullPolicy: IfNotPresent
+          command: ["alembic", "upgrade", "head"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: costguard-db
+                  key: DATABASE_URL
       containers:
         - name: costguard
-          image: ghcr.io/nishchayvashishtha/costguard:latest
+          image: costguard:latest
           imagePullPolicy: IfNotPresent
           command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
           ports:
@@ -29,6 +42,12 @@ spec:
           envFrom:
             - configMapRef:
                 name: costguard-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: costguard-db
+                  key: DATABASE_URL
           resources:
             requests:
               cpu: 250m
@@ -45,46 +64,50 @@ spec:
             timeoutSeconds: 3
           readinessProbe:
             httpGet:
-              path: /health
+              path: /api/v1/ready
               port: 8000
             initialDelaySeconds: 5
             periodSeconds: 10
             timeoutSeconds: 3
 ---
+# Executes queued experiment jobs and investigations (python -m costguard.runner).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: postgres
-  namespace: costguard
+  name: costguard-runner
   labels:
-    app: postgres
+    app: costguard
+    tier: runner
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: postgres
+      app: costguard
+      tier: runner
   template:
     metadata:
       labels:
-        app: postgres
+        app: costguard
+        tier: runner
     spec:
       containers:
-        - name: postgres
-          image: postgres:16-alpine
-          ports:
-            - containerPort: 5432
-              name: postgres
+        - name: runner
+          image: costguard:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "costguard.runner"]
+          envFrom:
+            - configMapRef:
+                name: costguard-config
           env:
-            - name: POSTGRES_USER
-              value: costguard
-            - name: POSTGRES_PASSWORD
-              value: costguard
-            - name: POSTGRES_DB
-              value: costguard
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: costguard-db
+                  key: DATABASE_URL
           resources:
             requests:
               cpu: 100m
-              memory: 256Mi
+              memory: 128Mi
             limits:
               cpu: 500m
               memory: 512Mi

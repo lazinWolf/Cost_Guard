@@ -2,7 +2,6 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: otel-collector-config
-  namespace: costguard
 data:
   otel-collector-config.yaml: |
     receivers:
@@ -21,7 +20,7 @@ data:
         limit_percentage: 75
         spike_limit_percentage: 20
     exporters:
-      logging:
+      debug:
         verbosity: normal
       prometheus:
         endpoint: 0.0.0.0:8889
@@ -31,17 +30,16 @@ data:
         traces:
           receivers: [otlp]
           processors: [memory_limiter, batch]
-          exporters: [logging]
+          exporters: [debug]
         metrics:
           receivers: [otlp]
           processors: [memory_limiter, batch]
-          exporters: [logging, prometheus]
+          exporters: [debug, prometheus]
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: otel-collector
-  namespace: costguard
 spec:
   replicas: 1
   selector:
@@ -84,7 +82,6 @@ apiVersion: v1
 kind: Service
 metadata:
   name: otel-collector
-  namespace: costguard
 spec:
   type: ClusterIP
   selector:

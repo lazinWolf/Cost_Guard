@@ -1,0 +1,12 @@
+# Untested on a live cluster: validated against schemas in CI only. See README.md.
+# Resources carry no namespace; apply into one with:  kubectl apply -k k8s -n costguard
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - secret.yaml
+  - configmap.yaml
+  - postgres.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - otel-collector.yaml

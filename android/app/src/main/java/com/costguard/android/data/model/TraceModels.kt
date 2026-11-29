@@ -24,11 +24,24 @@ data class SpanItem(
     @SerializedName("attributes") val attributes: Map<String, Any> = emptyMap()
 )
 
+data class TracesResponse(
+    @SerializedName("traces") val traces: List<TraceItem> = emptyList()
+)
+
+/** One saved comparison from GET /api/v1/comparisons. */
+data class ComparisonSummary(
+    @SerializedName("id") val id: String,
+    @SerializedName("baseline_id") val baselineId: String,
+    @SerializedName("candidate_id") val candidateId: String,
+    @SerializedName("status") val status: String?,
+    @SerializedName("created_at") val createdAt: String
+)
+
+/** A gate verdict that needs attention, derived from a saved comparison (never sample data). */
 data class PolicyAlert(
     val title: String,
-    val prNumber: String,
+    val reference: String,
     val severity: String,
     val message: String,
-    val deltaCostPercent: Double,
     val timestamp: String
 )

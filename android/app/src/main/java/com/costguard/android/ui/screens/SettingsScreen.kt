@@ -58,7 +58,7 @@ fun SettingsScreen(
                     Text("Backend Server Endpoint", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = DarkForest)
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        "Configure the CostGuard REST API URL. For Android Emulator use 10.0.2.2:8001; for physical devices use your LAN IP (e.g. 192.168.1.X:8001) or OpenShift Route URL.",
+                        "Configure the CostGuard REST API URL. For Android Emulator use 10.0.2.2:8000; for physical devices use your LAN IP (e.g. 192.168.1.X:8000) or OpenShift Route URL.",
                         fontSize = 12.sp,
                         color = Color.Gray
                     )

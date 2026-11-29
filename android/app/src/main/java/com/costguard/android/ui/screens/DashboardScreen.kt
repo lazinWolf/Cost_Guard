@@ -1,5 +1,6 @@
 package com.costguard.android.ui.screens
 
+import com.costguard.android.data.model.orNa
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.costguard.android.data.model.orNa
 import com.costguard.android.ui.theme.*
 import com.costguard.android.ui.viewmodel.DashboardUiState
 
@@ -34,7 +36,7 @@ fun DashboardScreen(
                     Column {
                         Text("CostGuard Mobile", fontWeight = FontWeight.Bold, fontSize = 20.sp)
                         Text(
-                            text = if (state.serverStatus == "ok") "Server: Connected (Port 8001)" else "Server: ${state.serverStatus}",
+                            text = if (state.serverStatus == "ok") "Server: Connected" else "Server: ${state.serverStatus}",
                             fontSize = 12.sp,
                             color = if (state.serverStatus == "ok") Color(0xFFC7E2D3) else Color(0xFFFFCDD2)
                         )
@@ -91,17 +93,17 @@ fun DashboardScreen(
                 KpiCard(
                     modifier = Modifier.weight(1f),
                     title = "P95 Latency",
-                    value = "${state.metrics.p95LatencyMs}",
+                    value = state.metrics.p95LatencyMs.orNa(),
                     unit = "ms",
-                    subtitle = "Mean: ${state.metrics.meanLatencyMs} ms",
+                    subtitle = "Mean: ${state.metrics.meanLatencyMs.orNa()} ms",
                     accentColor = ForestGreen
                 )
                 KpiCard(
                     modifier = Modifier.weight(1f),
                     title = "Streaming TTFT",
-                    value = "${state.metrics.avgTtftMs}",
+                    value = state.metrics.avgTtftMs.orNa(),
                     unit = "ms",
-                    subtitle = "First token arrival",
+                    subtitle = "Streamed calls only",
                     accentColor = AccentSky
                 )
             }
@@ -110,18 +112,18 @@ fun DashboardScreen(
                 KpiCard(
                     modifier = Modifier.weight(1f),
                     title = "Throughput",
-                    value = "${state.metrics.tokensPerSecond}",
+                    value = state.metrics.tokensPerSecond.orNa(),
                     unit = "tok/s",
                     subtitle = "${state.metrics.totalTokens} total tokens",
                     accentColor = AccentPurple
                 )
                 KpiCard(
                     modifier = Modifier.weight(1f),
-                    title = "Regression Rate",
-                    value = "${state.metrics.errorRatePercent}",
+                    title = "Error Rate",
+                    value = state.metrics.errorRatePercent.orNa(),
                     unit = "%",
-                    subtitle = "${state.metrics.totalTraces} traces tracked",
-                    accentColor = if (state.metrics.errorRatePercent > 0) AccentRose else ForestGreen
+                    subtitle = "${state.metrics.totalTraces} traces · ${state.metrics.simulatedLlmCalls} simulated calls",
+                    accentColor = if ((state.metrics.errorRatePercent ?: 0.0) > 0) AccentRose else ForestGreen
                 )
             }
 
@@ -136,7 +138,7 @@ fun DashboardScreen(
                     Text("Unit Economics (Outcome Economics)", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = DarkForest)
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        "CostGuard gates regressions by measuring Effective Cost per Successful Outcome (ECSO = Cost / Success Rate).",
+                        "CostGuard gates changes on Effective Cost per Successful Outcome (ECSO = total spend / successful tasks); see Alerts for saved verdicts.",
                         fontSize = 13.sp,
                         color = Color.Gray
                     )

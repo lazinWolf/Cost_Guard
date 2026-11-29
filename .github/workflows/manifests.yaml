@@ -22,7 +22,7 @@ jobs:
       - name: Validate Kubernetes manifests
         run: |
           docker run --rm -v "$PWD:/w:ro" ghcr.io/yannh/kubeconform:v0.6.7 \
-            -strict -summary /w/k8s
+            -strict -summary -skip Kustomization /w/k8s
 
       - name: Validate OpenShift manifests
         # Route and BuildConfig have no upstream Kubernetes schema; core kinds are still checked.

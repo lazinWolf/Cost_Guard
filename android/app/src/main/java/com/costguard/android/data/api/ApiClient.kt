@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit
 
 object ApiClient {
 
-    private var currentBaseUrl: String = "http://10.0.2.2:8001/"
+    private var currentBaseUrl: String = "http://10.0.2.2:8000/"
     private var service: CostGuardApiService? = null
 
     fun getBaseUrl(): String = currentBaseUrl

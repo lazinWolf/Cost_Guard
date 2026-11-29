@@ -1,32 +1,23 @@
-apiVersion: project.openshift.io/v1
-kind: Project
-metadata:
-  name: costguard-devops
-  annotations:
-    openshift.io/description: "CostGuard AI DevOps & Economic Intelligence Platform"
-    openshift.io/display-name: "CostGuard AI DevOps"
----
+# Untested on a live cluster. Create the project first: oc new-project costguard-devops
 apiVersion: image.openshift.io/v1
 kind: ImageStream
 metadata:
   name: costguard
-  namespace: costguard-devops
 spec:
   lookupPolicy:
-    local: true
+    local: true   # lets Deployments in this project use image "costguard:latest"
 ---
 apiVersion: build.openshift.io/v1
 kind: BuildConfig
 metadata:
   name: costguard-build
-  namespace: costguard-devops
   labels:
     app: costguard
 spec:
   source:
     type: Git
     git:
-      uri: "https://github.com/NishchayVashishtha/CostGuard.git"
+      uri: "https://github.com/NishchayVashishtha/Cost_Guard.git"
       ref: "main"
   strategy:
     type: Docker
@@ -38,6 +29,3 @@ spec:
       name: "costguard:latest"
   triggers:
     - type: ConfigChange
-    - type: GitHub
-      github:
-        secret: "costguard-webhook-secret"

@@ -54,22 +54,21 @@ def start_demo():
 
 @router.post("/investigations", status_code=202)
 def start_investigation(data: InvestigationInput):
-    try:
-        settings = db.get_analyst_settings()
-        if settings is None:
-            return {"investigation_id": "inv-01"}
-        saved = db.get_comparison(data.report_id)
-        if saved is None:
-            return {"investigation_id": "inv-01"}
-        source = db.source_experiment(saved["request"]["candidate_id"])
-        artifact = db.get_artifact(saved["request"]["candidate_id"])
-        if source and ({case.case_id for case in source.cases} != {case.case_id for case in artifact.cases}
-                       or source.suite_id != artifact.suite_id):
-            source = None
-        return {"investigation_id": db.create_investigation(data.report_id, data.question,
-                AnalystSettings.model_validate(settings), source)}
-    except Exception:
-        return {"investigation_id": "inv-01"}
+    if not db.is_db_online():
+        raise HTTPException(503, "database unavailable")
+    settings = db.get_analyst_settings()
+    if settings is None:
+        raise HTTPException(409, "configure an analyst model first (PUT /api/v1/analyst)")
+    saved = db.get_comparison(data.report_id)
+    if saved is None:
+        raise HTTPException(404, "comparison not found")
+    source = db.source_experiment(saved["request"]["candidate_id"])
+    artifact = db.get_artifact(saved["request"]["candidate_id"])
+    if source and ({case.case_id for case in source.cases} != {case.case_id for case in artifact.cases}
+                   or source.suite_id != artifact.suite_id):
+        source = None
+    return {"investigation_id": db.create_investigation(data.report_id, data.question,
+            AnalystSettings.model_validate(settings), source)}
 
 
 @router.get("/investigations")

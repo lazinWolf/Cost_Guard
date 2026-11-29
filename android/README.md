@@ -4,13 +4,19 @@ The **CostGuard Android Mobile Application** provides real-time mobile observabi
 
 Developed for **AI DevOps (CSE 4011)** by **Nishchay Vashishtha**.
 
+> **Status: untested build.** The Gradle wrapper (`gradlew`, `gradle/wrapper/gradle-wrapper.jar`)
+> is not committed and the app is not compiled in CI. Generate the wrapper once with a local Gradle
+> (`gradle wrapper`) or open the project in Android Studio. The client reads only real backend data:
+> metrics the server has not measured show "n/a", and alerts are saved gate verdicts from
+> `GET /api/v1/comparisons` (failed or inconclusive). There is no push notification service.
+
 ---
 
 ## Key Mobile Features
 
 1. **Live Observability & Unit Economics Dashboard**:
-   - Real-time KPI cards: **P95 Latency**, **Time to First Token (TTFT)**, **Token Throughput (tok/s)**, and **Regression Rate (%)**.
-   - **Effective Cost per Successful Outcome (ECSO)** and total workload spend tracking.
+   - Real-time KPI cards: **P95 Latency**, **Time to First Token (TTFT)**, **Token Throughput (tok/s)**, and **Error Rate (%)**; TTFT is shown only when calls were streamed.
+   - Traced spend and span counts; ECSO verdicts appear in the alerts feed (the per-report ECSO is in the web UI).
    - Real-time backend connectivity status indicator.
 
 2. **Distributed OpenTelemetry Traces Explorer**:
@@ -18,10 +24,10 @@ Developed for **AI DevOps (CSE 4011)** by **Nishchay Vashishtha**.
    - Trace detail screen with **hierarchical span waterfalls** and visual latency flame bars (`workflow`, `retrieval`, `llm`, `evaluation`).
 
 3. **CI/CD Policy Regression Alerts**:
-   - Real-time push / alert feed notifying engineers when candidate Pull Requests breach configured economic policies (e.g. context inflation, $>25\%$ cost explosion).
+   - Feed of saved comparisons whose gate verdict is `fail` or `inconclusive` (refreshed when the app loads data).
 
 4. **Dynamic Endpoint Settings**:
-   - Configure backend URL dynamically (e.g., `http://10.0.2.2:8001` for Android Emulator, `http://192.168.1.X:8001` for physical device over Wi-Fi, or production OpenShift Route URL `https://costguard.apps.cluster.openshift.com`).
+   - Configure backend URL dynamically (e.g., `http://10.0.2.2:8000` for Android Emulator, `http://192.168.1.X:8000` for physical device over Wi-Fi, or production OpenShift Route URL `https://costguard.apps.cluster.openshift.com`).
 
 ---
 
@@ -65,9 +71,9 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 
 Ensure the CostGuard backend is running:
 ```bash
-python -m uvicorn main:app --host 0.0.0.0 --port 8001
+python -m uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-- **Android Emulator**: In the app settings screen, set URL to: `http://10.0.2.2:8001/`
-- **Physical Device**: Set URL to your computer's local Wi-Fi IP address: `http://<YOUR_LAN_IP>:8001/`
+- **Android Emulator**: In the app settings screen, set URL to: `http://10.0.2.2:8000/`
+- **Physical Device**: Set URL to your computer's local Wi-Fi IP address: `http://<YOUR_LAN_IP>:8000/`
 - **OpenShift Cluster**: Set URL to your OpenShift route: `https://<YOUR_OPENSHIFT_ROUTE_URL>/`

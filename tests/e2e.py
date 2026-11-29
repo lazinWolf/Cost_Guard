@@ -42,7 +42,7 @@ def completed_job(client, spec, job_id=None):
     raise AssertionError(f"job did not finish: {job_id}")
 
 
-async def check_mcp(report_id):
+async def check_mcp(report_id, baseline_id, candidate_id, pricing):
     server = StdioServerParameters(
         command=sys.executable, args=["-m", "costguard.mcp_server"],
         cwd=ROOT, env=os.environ.copy(),
@@ -55,6 +55,14 @@ async def check_mcp(report_id):
             result = await session.call_tool("inspect_hotspots", {"report_id": report_id})
             assert not result.is_error, result
             assert result.content
+            gate = await session.call_tool("check_gate", {
+                "baseline_id": baseline_id, "candidate_id": candidate_id, "pricing": pricing,
+                "policy": {"max_cost_increase_percent": 10}})
+            assert not gate.is_error, gate
+            verdict = json.loads(gate.content[0].text)
+            assert verdict["status"] == "fail" and verdict["exit_code"] == 1, verdict
+            missing = await session.call_tool("get_run", {"artifact_id": "00000000-0000-0000-0000-000000000000"})
+            assert missing.is_error and "not found" in missing.content[0].text, missing
 
 
 def main():
@@ -159,7 +167,7 @@ def main():
             response.raise_for_status()
             assert "<html" in response.text.lower(), page
 
-    asyncio.run(check_mcp(saved["id"]))
+    asyncio.run(check_mcp(saved["id"], baseline_id, candidate_id, baseline["pricing"]))
 
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)

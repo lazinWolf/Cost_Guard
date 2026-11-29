@@ -1,33 +1,33 @@
 #!/usr/bin/env bash
-set -e
+# Build CostGuard on OpenShift and apply the shared Kubernetes manifests. Untested on a live
+# cluster; every step fails loudly. Replace k8s/secret.yaml placeholders before running.
+set -euo pipefail
 
-echo "=========================================================="
-echo " CostGuard OpenShift Deployment Automation Script"
-echo "=========================================================="
+PROJECT="${OPENSHIFT_PROJECT:-costguard-devops}"
+cd "$(dirname "$0")/.."
 
-PROJECT_NAME="${OPENSHIFT_PROJECT:-costguard-devops}"
+if grep -q "change-me" k8s/secret.yaml && [ "${ALLOW_PLACEHOLDER_SECRET:-0}" != "1" ]; then
+  echo "k8s/secret.yaml still has placeholder credentials; edit it or set ALLOW_PLACEHOLDER_SECRET=1." >&2
+  exit 1
+fi
 
-echo "[*] Creating OpenShift Project: ${PROJECT_NAME}..."
-oc new-project "${PROJECT_NAME}" || oc project "${PROJECT_NAME}"
+oc project "$PROJECT" >/dev/null 2>&1 || oc new-project "$PROJECT"
 
-echo "[*] Applying OpenShift ImageStream & BuildConfig..."
-oc apply -f openshift/buildconfig.yaml
+echo "[*] ImageStream and BuildConfig"
+oc apply -n "$PROJECT" -f openshift/buildconfig.yaml
 
-echo "[*] Triggering OpenShift Binary / Git Build..."
-oc start-build costguard-build --from-dir=. --follow || true
+echo "[*] Building the image from the working tree"
+oc start-build costguard-build -n "$PROJECT" --from-dir=. --follow --wait
 
-echo "[*] Applying Kubernetes Core Manifests (ConfigMap, Deployments, Services)..."
-oc apply -f k8s/configmap.yaml -n "${PROJECT_NAME}"
-oc apply -f k8s/deployment.yaml -n "${PROJECT_NAME}"
-oc apply -f k8s/service.yaml -n "${PROJECT_NAME}"
-oc apply -f k8s/otel-collector.yaml -n "${PROJECT_NAME}"
+echo "[*] Application manifests"
+oc apply -n "$PROJECT" -k k8s
+oc apply -n "$PROJECT" -f openshift/route.yaml
 
-echo "[*] Exposing Service via OpenShift Route (TLS Edge Termination)..."
-oc apply -f openshift/route.yaml -n "${PROJECT_NAME}"
+echo "[*] Waiting for rollouts"
+for deployment in postgres costguard-api costguard-runner otel-collector; do
+  oc rollout status -n "$PROJECT" "deployment/$deployment" --timeout=300s
+done
 
-ROUTE_URL=$(oc get route costguard-route -n "${PROJECT_NAME}" -o jsonpath='{.spec.host}' 2>/dev/null || echo "costguard.apps.cluster.openshift.com")
-
-echo "=========================================================="
-echo "[SUCCESS] CostGuard successfully deployed on OpenShift!"
-echo "Access URL: https://${ROUTE_URL}"
-echo "=========================================================="
+host=$(oc get route costguard-route -n "$PROJECT" -o jsonpath='{.spec.host}')
+curl --fail --silent --show-error "https://$host/api/v1/ready" >/dev/null
+echo "CostGuard is ready at https://$host"

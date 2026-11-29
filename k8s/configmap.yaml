@@ -2,13 +2,12 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: costguard-config
-  namespace: costguard
   labels:
     app: costguard
 data:
-  APP_ENV: "production"
-  PORT: "8000"
-  DATABASE_URL: "postgresql+psycopg://costguard:costguard@postgres.costguard.svc.cluster.local:5432/costguard"
-  OTEL_SERVICE_NAME: "costguard-enterprise"
-  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.costguard.svc.cluster.local:4318/v1/traces"
+  OTEL_SERVICE_NAME: "costguard"
+  # Base OTLP/HTTP endpoint; CostGuard appends /v1/traces.
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector:4318"
+  # OpenAI-compatible gateway used by the runner (e.g. Bifrost); not deployed by these manifests.
+  GATEWAY_URL: "http://bifrost:8080"
   COSTGUARD_DEMO: "0"
