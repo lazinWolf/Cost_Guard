@@ -84,6 +84,33 @@ class ComparisonPolicy(Schema):
     max_candidate_cost_per_successful_task_usd: Decimal | None = Field(default=None, ge=0)
     min_candidate_task_success_rate_percent: Decimal | None = Field(default=None, ge=0, le=100)
     max_candidate_wasted_spend_percent: Decimal | None = Field(default=None, ge=0, le=100)
+    # Relative ECSO gate: fail when candidate ECSO exceeds baseline ECSO by more than this
+    # percentage (a 1.2x tolerance is 20).
+    max_ecso_increase_percent: Decimal | None = Field(default=None, ge=0)
+    # Outcome settings (not limits). A task succeeds when it completed and its quality score
+    # is at least success_threshold (default 0.70). Unscored tasks make outcome limits unknown
+    # unless unscored_tasks is "success".
+    success_threshold: Decimal | None = Field(default=None, ge=0, le=1)
+    unscored_tasks: Literal["inconclusive", "success"] = "inconclusive"
+
+    def has_limits(self) -> bool:
+        return any(getattr(self, name) is not None for name in POLICY_LIMIT_FIELDS)
+
+    def effective_success_threshold(self) -> Decimal:
+        return self.success_threshold if self.success_threshold is not None else DEFAULT_SUCCESS_THRESHOLD
+
+
+DEFAULT_SUCCESS_THRESHOLD = Decimal("0.70")
+OUTCOME_LIMIT_FIELDS = (
+    "max_candidate_cost_per_successful_task_usd",
+    "max_ecso_increase_percent",
+    "min_candidate_task_success_rate_percent",
+    "max_candidate_wasted_spend_percent",
+)
+POLICY_LIMIT_FIELDS = tuple(
+    name for name in ComparisonPolicy.model_fields
+    if name not in {"success_threshold", "unscored_tasks"}
+)
 
 
 class ComparisonRequest(Schema):
@@ -146,9 +173,13 @@ class OutcomeMetrics(Schema):
     total_tasks: int = Field(ge=0)
     successful_tasks: int = Field(ge=0)
     failed_tasks: int = Field(ge=0)
+    # Completed tasks without a comparable quality score. They are counted as successes in
+    # these metrics, as in the ECSO definition, and make outcome-based policy limits unknown.
+    unscored_tasks: int = Field(default=0, ge=0)
     success_rate_percent: Decimal = Field(ge=0, le=100)
     cost_per_task_usd: Decimal = Field(ge=0)
-    cost_per_successful_task_usd: Decimal = Field(ge=0)
+    # ECSO; None when there were no successful tasks (undefined, not "free").
+    cost_per_successful_task_usd: Decimal | None = Field(ge=0)
     wasted_spend_usd: Decimal = Field(ge=0)
     wasted_spend_percent: Decimal = Field(ge=0, le=100)
     efficiency_score: Decimal = Field(ge=0)
@@ -157,7 +188,7 @@ class OutcomeMetrics(Schema):
 class OutcomeEconomics(Schema):
     baseline: OutcomeMetrics
     candidate: OutcomeMetrics
-    cost_per_successful_task: MetricComparison
+    cost_per_successful_task: MetricComparison | None
     success_rate: MetricComparison
     wasted_spend: MetricComparison
     marginal_cost_per_success_usd: Decimal | None = None

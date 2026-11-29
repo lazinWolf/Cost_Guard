@@ -145,6 +145,16 @@ def compare_artifacts(
         paired_quality = {
             case.case_id: case.evaluator for case in baseline.cases
         }
+        mismatched = sum(
+            1 for case in candidate.cases
+            if case.evaluator and paired_quality.get(case.case_id)
+            and case.evaluator != paired_quality[case.case_id]
+        )
+        if mismatched:
+            reasons.append(
+                f"{mismatched} candidate cases were scored by a different evaluator than the baseline; "
+                "their scores are not compared"
+            )
         baseline_workload = Workload(
             name=baseline.name,
             runs=[_to_workload_run(case, paired_quality.get(case.case_id), pricing) for case in baseline.cases],
@@ -191,7 +201,7 @@ def compare_artifacts(
                 observed = sum((Decimal(getter(case)) for case in candidate.cases), Decimal("0")) / len(candidate.cases)
                 if observed > limit:
                     violations.append(f"candidate {label} {observed} exceeds {limit}")
-        evaluated = policy is not None and any(value is not None for value in policy.model_dump().values())
+        evaluated = policy is not None and policy.has_limits()
         policy_result = PolicyResult(
             status="fail" if violations else "inconclusive" if unknowns else "pass" if evaluated else "not_evaluated",
             violations=violations,

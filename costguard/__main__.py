@@ -29,7 +29,17 @@ def _markdown(report) -> str:
         cost = report.economic.cost_per_request_usd
         lines += [f"Cost/request: ${cost.baseline} → ${cost.candidate} ({cost.delta_percent}%)",
                   f"Mean latency: {report.economic.mean_latency_ms.baseline} → {report.economic.mean_latency_ms.candidate} ms",
-                  f"Quality pairs: {report.economic.quality_cases_compared}", ""]
+                  f"Quality pairs: {report.economic.quality_cases_compared}"]
+    out = report.outcome_economics
+    if out:
+        def ecso(value):
+            return f"${value}" if value is not None else "undefined (no successes)"
+        lines += [f"ECSO (cost per successful task): {ecso(out.baseline.cost_per_successful_task_usd)} → "
+                  f"{ecso(out.candidate.cost_per_successful_task_usd)}"
+                  + (f" ({out.cost_per_successful_task.delta_percent}%)" if out.cost_per_successful_task else ""),
+                  f"Task success rate: {out.baseline.success_rate_percent}% → {out.candidate.success_rate_percent}%",
+                  f"Wasted spend: {out.baseline.wasted_spend_percent}% → {out.candidate.wasted_spend_percent}%"]
+    lines.append("")
     if report.contributors:
         lines += ["Largest observed increases:"] + [f"- {item}" for item in report.contributors]
     if report.reasons or report.policy.violations or report.policy.unknowns:
@@ -93,7 +103,7 @@ def main(argv=None) -> int:
             right = ExecutionArtifact.model_validate(_read(args.candidate))
             pricing = PricingCatalog.model_validate(_read(args.pricing))
             policy = ComparisonPolicy.model_validate(_read(args.policy))
-            if not any(value is not None for value in policy.model_dump().values()):
+            if not policy.has_limits():
                 raise ValueError("gate requires at least one policy threshold")
             report = compare_artifacts(left, right, pricing, policy, args.monthly_requests)
             payload = report.model_dump_json(indent=2)
