@@ -66,6 +66,10 @@ class LocalSemanticRetriever:
         return scored[:top_k]
 
 
+DEFAULT_SYSTEM_PROMPT = ("You are CostGuard's technical assistant. Answer accurately and concisely using "
+                         "only the retrieved project context.")
+
+
 class CostGuardRAGBot:
     """Answers questions about CostGuard using retrieved project documents."""
 
@@ -81,7 +85,7 @@ class CostGuardRAGBot:
                 self.retriever.add_document(Path(relative).name, path.read_text(encoding="utf-8", errors="ignore"))
 
     def ask(self, question: str, top_k: int = 2, recorder: Optional[CaseRecorder] = None,
-            **llm_options) -> Dict[str, Any]:
+            system_prompt: str = DEFAULT_SYSTEM_PROMPT, **llm_options) -> Dict[str, Any]:
         with tracer.start_trace("rag_codebase_qa", metadata={"question": question, "top_k": top_k}) as trace:
             started = monotonic()
             with tracer.start_span("semantic_retrieval", kind="retrieval", attributes={"top_k": top_k}) as span:
@@ -98,9 +102,7 @@ class CostGuardRAGBot:
                     tags={"top_k": str(top_k), "chunks": str(len(results))},
                 )
             messages = [
-                LLMMessage(role="system", content=(
-                    "You are CostGuard's technical assistant. Answer accurately and concisely using "
-                    f"only the retrieved project context.\n\nRetrieved context:\n{context}")),
+                LLMMessage(role="system", content=f"{system_prompt}\n\nRetrieved context:\n{context}"),
                 LLMMessage(role="user", content=question),
             ]
             response = self.client.chat_completion(messages=messages, recorder=recorder, **llm_options)
@@ -141,16 +143,33 @@ RAG_POLICY = ComparisonPolicy(max_ecso_increase_percent=Decimal("20"), max_cost_
 
 
 def measure_rag(top_k: int, *, name: str, bot: CostGuardRAGBot | None = None,
-                pricing: PricingCatalog = RAG_PRICING, **llm_options) -> ExecutionArtifact:
+                pricing: PricingCatalog = RAG_PRICING, system_prompt: str = DEFAULT_SYSTEM_PROMPT,
+                **llm_options) -> ExecutionArtifact:
     """Run the RAG suite at one retrieval depth and record it as an ExecutionArtifact."""
     bot = bot or CostGuardRAGBot()
     recorder = ArtifactRecorder(suite_id="rag-codebase-qa", name=name, pricing=pricing,
-                                configuration={"top_k": str(top_k), "retriever": "jaccard"})
+                                configuration={"top_k": str(top_k), "retriever": "jaccard",
+                                               "system_prompt": system_prompt})
     for case_id, question, expected_source in RAG_SUITE:
         with recorder.case(case_id) as case:
-            result = bot.ask(question, top_k=top_k, recorder=case, **llm_options)
+            result = bot.ask(question, top_k=top_k, recorder=case, system_prompt=system_prompt, **llm_options)
             case.score(Decimal(1 if expected_source in result["sources"] else 0), RAG_EVALUATOR)
     return recorder.artifact()
+
+
+# The checked-in workload configuration that CI measures on both sides of a pull request.
+WORKLOAD_FIELDS = {"top_k", "system_prompt", "provider", "model", "max_tokens", "temperature"}
+
+
+def measure_workload(config: Dict[str, Any], *, name: str,
+                     pricing: PricingCatalog = RAG_PRICING) -> ExecutionArtifact:
+    unknown = set(config) - WORKLOAD_FIELDS
+    if unknown:
+        raise ValueError(f"unknown workload fields: {sorted(unknown)}")
+    options = {key: config[key] for key in ("provider", "model", "max_tokens", "temperature") if key in config}
+    return measure_rag(int(config.get("top_k", 2)), name=name, pricing=pricing,
+                       system_prompt=config.get("system_prompt", DEFAULT_SYSTEM_PROMPT),
+                       allow_simulator_fallback=False, **options)
 
 
 def profile_rag_devops_workload(policy: ComparisonPolicy = RAG_POLICY, *, monthly_requests: int = 250_000,

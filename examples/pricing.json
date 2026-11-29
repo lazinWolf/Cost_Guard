@@ -1,0 +1,12 @@
+{
+  "version": "illustrative-simulator-2026",
+  "source": "illustrative: offline simulator priced like a small hosted model",
+  "entries": [
+    {
+      "provider": "simulator",
+      "model": "offline-simulator",
+      "input_per_million_usd": 0.15,
+      "output_per_million_usd": 0.6
+    }
+  ]
+}

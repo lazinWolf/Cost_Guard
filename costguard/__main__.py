@@ -23,8 +23,10 @@ def _write(path: str | None, content: str):
         print(content)
 
 
-def _markdown(report) -> str:
+def _markdown(report, notes: list[str] | None = None) -> str:
     lines = [f"# CostGuard comparison: {report.status}", ""]
+    if notes:
+        lines += [f"> {note}" for note in notes] + [""]
     if report.economic:
         cost = report.economic.cost_per_request_usd
         lines += [f"Cost/request: ${cost.baseline} → ${cost.candidate} ({cost.delta_percent}%)",
@@ -67,6 +69,11 @@ def parser() -> argparse.ArgumentParser:
     gate.add_argument("--monthly-requests", type=int)
     gate.add_argument("--json-output")
     gate.add_argument("--markdown-output")
+    measure = sub.add_parser("measure", help="Run the repository's RAG workload and write an artifact")
+    measure.add_argument("--workload", default="costguard.workload.json")
+    measure.add_argument("--name", default="workload")
+    measure.add_argument("--pricing", help="pricing catalog (default: the illustrative simulator prices)")
+    measure.add_argument("--output", required=True)
     report = sub.add_parser("report", help="Export a saved comparison report")
     report.add_argument("report_id")
     report.add_argument("--json-output")
@@ -109,8 +116,19 @@ def main(argv=None) -> int:
             payload = report.model_dump_json(indent=2)
             _write(args.json_output, payload)
             if args.markdown_output:
-                _write(args.markdown_output, _markdown(report))
+                notes = []
+                if any(call.provider == "simulator" for artifact in (left, right)
+                       for case in artifact.cases for call in case.calls):
+                    notes.append("Measured with CostGuard's offline simulator: token counts are exact for the "
+                                 "text sent, prices are illustrative, no hosted model was called.")
+                _write(args.markdown_output, _markdown(report, notes))
             return 0 if report.status == "pass" else 1 if report.status == "fail" else 2
+        elif args.command == "measure":
+            from .rag_qa import RAG_PRICING, measure_workload
+            pricing = PricingCatalog.model_validate(_read(args.pricing)) if args.pricing else RAG_PRICING
+            artifact = measure_workload(_read(args.workload), name=args.name, pricing=pricing)
+            _write(args.output, artifact.model_dump_json(indent=2))
+            print(json.dumps({"cases": len(artifact.cases), "output": args.output}))
         elif args.command == "report":
             result = db.get_comparison(args.report_id)
             if result is None:

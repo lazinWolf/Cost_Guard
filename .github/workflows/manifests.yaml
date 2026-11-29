@@ -1,0 +1,34 @@
+name: Deployment manifests
+
+# Validates the Kubernetes and OpenShift manifests against their schemas and builds the image.
+# Nothing is deployed: there is no cluster wired to this repository. See k8s/README.md.
+on:
+  push:
+    branches: [main]
+    paths: ["k8s/**", "openshift/**", "Dockerfile", ".github/workflows/manifests.yaml"]
+  pull_request:
+    paths: ["k8s/**", "openshift/**", "Dockerfile", ".github/workflows/manifests.yaml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Kubernetes manifests
+        run: |
+          docker run --rm -v "$PWD:/w:ro" ghcr.io/yannh/kubeconform:v0.6.7 \
+            -strict -summary /w/k8s
+
+      - name: Validate OpenShift manifests
+        # Route and BuildConfig have no upstream Kubernetes schema; core kinds are still checked.
+        run: |
+          docker run --rm -v "$PWD:/w:ro" ghcr.io/yannh/kubeconform:v0.6.7 \
+            -strict -summary -ignore-missing-schemas /w/openshift
+
+      - name: Build image
+        run: docker build -t costguard:ci .
