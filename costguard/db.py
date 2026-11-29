@@ -337,7 +337,9 @@ def list_jobs(limit: int = 50) -> list[dict]:
 def claim_job() -> tuple[str, ExperimentSpec] | None:
     now = datetime.now(timezone.utc)
     with session_scope() as session:
-        expired = session.scalars(select(JobRow).where(JobRow.state == "running", JobRow.lease_until < now)).all()
+        # Locked rows are being heartbeated right now; skip them rather than race the renewal.
+        expired = session.scalars(select(JobRow).where(JobRow.state == "running", JobRow.lease_until < now)
+                                  .with_for_update(skip_locked=True)).all()
         for row in expired:
             row.state = "interrupted"
             row.error = "Runner lease expired; paid calls are not replayed automatically"
@@ -360,11 +362,14 @@ def update_job(job_id: str, *, progress: int | None = None, state: str | None = 
             raise ValueError("job not found")
         if progress is not None:
             row.progress = progress
-        if state is not None:
+        # Only a running job changes state: cancelled, interrupted and finished jobs stay as they
+        # are, so a runner that lost its lease or missed a cancellation cannot overwrite them.
+        transition_allowed = row.state == "running"
+        if state is not None and transition_allowed:
             row.state = state
         if artifact_id is not None:
             row.artifact_id = artifact_id
-        if error is not None:
+        if error is not None and (state is None or transition_allowed):
             row.error = error
         if row.state == "running":
             row.lease_until = datetime.now(timezone.utc) + timedelta(seconds=60)
@@ -471,7 +476,8 @@ def claim_investigation() -> str | None:
     now = datetime.now(timezone.utc)
     with session_scope() as session:
         expired = session.scalars(select(InvestigationRow).where(
-            InvestigationRow.state == "running", InvestigationRow.lease_until < now)).all()
+            InvestigationRow.state == "running", InvestigationRow.lease_until < now)
+            .with_for_update(skip_locked=True)).all()
         for row in expired:
             row.state = "interrupted"
             row.error = "Runner lease expired; analyst calls are not replayed automatically"

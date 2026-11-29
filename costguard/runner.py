@@ -103,9 +103,12 @@ def execute_job(job_id: str, spec: ExperimentSpec, gateway_url: str | None = Non
 
     def heartbeat():
         while not heartbeat_stop.wait(15):
-            if (db.get_job(job_id) or {}).get("state") != "running":
-                break
-            db.update_job(job_id)
+            try:
+                if (db.get_job(job_id) or {}).get("state") != "running":
+                    break
+                db.update_job(job_id)
+            except Exception as exc:  # a database blip must not silently end the lease renewal
+                print(json.dumps({"event": "heartbeat_error", "job_id": job_id, "type": type(exc).__name__}), flush=True)
 
     heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
     heartbeat_thread.start()

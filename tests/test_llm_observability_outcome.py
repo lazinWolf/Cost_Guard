@@ -133,7 +133,7 @@ class LLMWorkingTests(unittest.TestCase):
 
 class ObservabilityTests(unittest.TestCase):
     def setUp(self):
-        self.tracer = ObservabilityTracer(max_traces=50)
+        self.tracer = ObservabilityTracer(max_traces=50, seed_demo=False)
 
     def test_trace_and_nested_span_hierarchy(self):
         with self.tracer.start_trace("parent_task_flow") as trace:

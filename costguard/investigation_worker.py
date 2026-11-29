@@ -20,7 +20,11 @@ def execute_investigation(investigation_id: str) -> None:
 
     def heartbeat():
         while not stop.wait(15):
-            db.update_investigation(investigation_id)
+            try:
+                db.update_investigation(investigation_id)
+            except Exception as exc:  # keep renewing after a transient database error
+                print(f'{{"event": "heartbeat_error", "investigation_id": "{investigation_id}", '
+                      f'"type": "{type(exc).__name__}"}}', flush=True)
 
     thread = threading.Thread(target=heartbeat, daemon=True)
     thread.start()
