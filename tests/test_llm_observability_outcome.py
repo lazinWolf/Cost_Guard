@@ -7,11 +7,15 @@ Unit and Integration Tests for:
 
 import unittest
 from decimal import Decimal
+from unittest.mock import patch
+
+import httpx
 
 from costguard.analysis import compare_workloads
-from costguard.llm import LLMClient, LLMMessage, default_llm_client
+from costguard.hook import ArtifactRecorder
+from costguard.llm import LLMClient, LLMError, LLMMessage, default_llm_client
 from costguard.models import ComparisonPolicy, ComparisonRequest, Workload, WorkloadRun, ModelCall, PricingCatalog, ModelPrice
-from costguard.observability import ObservabilityTracer, tracer
+from costguard.observability import ObservabilityTracer, extract_w3c_trace_context, tracer
 from costguard.rag_qa import CostGuardRAGBot
 
 
@@ -50,31 +54,79 @@ class LLMWorkingTests(unittest.TestCase):
     def setUp(self):
         self.client = LLMClient()
 
-    def test_llm_generates_grounded_response_and_telemetry(self):
+    def test_offline_simulator_is_labelled_and_never_claims_a_model_call(self):
         messages = [
             LLMMessage(role="system", content="You are CostGuard AI assistant."),
             LLMMessage(role="user", content="How does CostGuard gate economic regressions in CI/CD?"),
         ]
-        resp = self.client.chat_completion(messages=messages, model="gpt-4o-mini")
+        resp = self.client.chat_completion(messages=messages, provider="simulator")
 
-        self.assertIsNotNone(resp.content)
-        self.assertGreater(len(resp.content), 20)
-        self.assertIn("CostGuard", resp.content)
+        self.assertTrue(resp.simulated)
+        self.assertEqual(resp.provider, "simulator")
+        self.assertIn("no model was called", resp.content)
+        self.assertEqual(resp.usage_source, "provider")
         self.assertGreater(resp.prompt_tokens, 0)
-        self.assertGreater(resp.completion_tokens, 0)
-        self.assertGreater(resp.total_tokens, 0)
-        self.assertGreater(resp.latency_ms, 0)
-        self.assertGreater(resp.ttft_ms, 0)
+        self.assertIsNone(resp.ttft_ms)        # only measured on streamed calls
+        self.assertIsNone(resp.cost_usd)       # no pricing catalog supplied
         self.assertIsNotNone(resp.trace_id)
-        self.assertIsNotNone(resp.span_id)
 
-    def test_rag_bot_integrates_with_llm_and_returns_grounded_answer(self):
+    def test_live_usage_cost_and_failure_fallback(self):
+        pricing = PricingCatalog.model_validate({"version": "t", "entries": [
+            {"provider": "openai", "model": "m", "input_per_million_usd": 10, "output_per_million_usd": 20}]})
+        client = LLMClient(pricing=pricing)
+        ok = httpx.MockTransport(lambda request: httpx.Response(200, json={
+            "choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 500}}))
+        original = client._call_openai_compatible
+        client._call_openai_compatible = lambda *a, **k: original(*a, **{**k, "transport": ok})
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "test"}):
+            resp = client.chat_completion([{"role": "user", "content": "x"}], provider="openai", model="m")
+        self.assertFalse(resp.simulated)
+        self.assertEqual((resp.prompt_tokens, resp.completion_tokens), (1000, 500))
+        self.assertAlmostEqual(resp.cost_usd, 0.02)  # 1000*$10/M + 500*$20/M
+
+        failing = httpx.MockTransport(lambda request: httpx.Response(503))
+        client._call_openai_compatible = lambda *a, **k: original(*a, **{**k, "transport": failing})
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "test"}):
+            fallback = client.chat_completion([{"role": "user", "content": "x"}], provider="openai", model="m")
+            with self.assertRaises(LLMError):
+                client.chat_completion([{"role": "user", "content": "x"}], provider="openai", model="m",
+                                       allow_simulator_fallback=False)
+        self.assertTrue(fallback.simulated)
+        self.assertEqual(fallback.requested_provider, "openai")
+        self.assertIn("503", fallback.fallback_reason)
+
+    def test_streaming_measures_ttft_and_reads_final_usage(self):
+        body = "\n".join([
+            'data: {"choices":[{"delta":{"content":"Hel"}}]}',
+            'data: {"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}]}',
+            'data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":2}}',
+            "data: [DONE]", ""])
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body))
+        result = LLMClient()._call_openai_compatible("http://x/v1", "k", [LLMMessage("user", "hi")],
+                                                      "m", 0.2, 16, 5, stream=True, transport=transport)
+        self.assertEqual(result.content, "Hello")
+        self.assertEqual((result.prompt_tokens, result.completion_tokens), (7, 2))
+        self.assertIsNotNone(result.ttft_ms)
+
+    def test_recorder_turns_calls_into_gateable_evidence(self):
+        recorder = ArtifactRecorder(suite_id="s", name="n", pricing=PricingCatalog.model_validate(
+            {"version": "t", "entries": [{"provider": "simulator", "model": "offline-simulator",
+                                          "input_per_million_usd": 1, "output_per_million_usd": 1}]}))
+        with recorder.case("c1") as case:
+            self.client.chat_completion([{"role": "user", "content": "hello there"}],
+                                        provider="simulator", recorder=case)
+        artifact = recorder.artifact()
+        call = artifact.cases[0].calls[0]
+        self.assertEqual((call.provider, call.usage_source), ("simulator", "provider"))
+        self.assertGreater(call.input_tokens, 0)
+
+    def test_rag_bot_integrates_with_llm(self):
         bot = CostGuardRAGBot()
         res = bot.ask("What are valid step kinds in execution traces?", top_k=2)
 
         self.assertEqual(res["retrieved_chunks"], 2)
         self.assertIn("answer", res)
-        self.assertGreater(len(res["answer"]), 30)
         self.assertIn("llm_telemetry", res)
         self.assertIsNotNone(res["trace_id"])
 
@@ -111,13 +163,54 @@ class ObservabilityTests(unittest.TestCase):
         self.assertGreater(metrics["avg_ttft_ms"], 0)
         self.assertIn("llm", metrics["spans_by_kind"])
 
-    def test_export_opentelemetry_format(self):
-        otel = self.tracer.export_otel()
-        self.assertIn("resourceSpans", otel)
-        self.assertGreaterEqual(len(otel["resourceSpans"]), 1)
-        first_span = otel["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
-        self.assertIn("traceId", first_span)
-        self.assertIn("spanId", first_span)
+    def test_export_is_valid_otlp_json(self):
+        with self.tracer.start_trace("t"):
+            with self.tracer.start_span("root", kind="workflow"):
+                with self.tracer.start_span("call", kind="llm", attributes={"prompt_tokens": 3, "simulated": True}):
+                    pass
+        spans = self.tracer.export_otel()["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        root, call = spans
+        for span in spans:
+            self.assertRegex(span["traceId"], r"^[0-9a-f]{32}$")
+            self.assertRegex(span["spanId"], r"^[0-9a-f]{16}$")
+            self.assertIsInstance(span["startTimeUnixNano"], str)
+        self.assertNotIn("parentSpanId", root)
+        self.assertEqual(call["parentSpanId"], root["spanId"])
+        self.assertEqual(call["kind"], 3)  # SPAN_KIND_CLIENT
+        attrs = {a["key"]: a["value"] for a in call["attributes"]}
+        self.assertEqual(attrs["prompt_tokens"], {"intValue": "3"})
+        self.assertEqual(attrs["simulated"], {"boolValue": True})
+
+    def test_no_demo_traces_or_invented_metrics_outside_demo_mode(self):
+        metrics = ObservabilityTracer(seed_demo=False).get_metrics()
+        self.assertEqual(metrics["total_traces"], 0)
+        self.assertIsNone(metrics["avg_ttft_ms"])
+        self.assertIsNone(metrics["tokens_per_second"])
+        self.assertEqual(ObservabilityTracer(seed_demo=True).get_metrics()["synthetic_traces"], 2)
+
+    def test_percentiles_use_nearest_rank(self):
+        tracer_ = ObservabilityTracer(seed_demo=False)
+        for latency in (450.0, 1150.0):
+            with tracer_.start_trace("t") as trace:
+                pass
+            trace.latency_ms = latency
+        tracer_._cached_metrics = None
+        metrics = tracer_.get_metrics()
+        self.assertEqual((metrics["p50_latency_ms"], metrics["p95_latency_ms"]), (450.0, 1150.0))
+
+    def test_w3c_traceparent_is_validated_and_joined(self):
+        good = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+        self.assertEqual(extract_w3c_trace_context({"traceparent": good}),
+                         ("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"))
+        for bad in ("00-zz-yy-01", "00-" + "0" * 32 + "-00f067aa0ba902b7-01", "garbage"):
+            self.assertEqual(extract_w3c_trace_context({"traceparent": bad}), (None, None))
+        tracer_ = ObservabilityTracer(seed_demo=False)
+        with tracer_.start_trace("t", trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
+                                 remote_parent_span_id="00f067aa0ba902b7") as trace:
+            with tracer_.start_span("s") as span:
+                pass
+        self.assertEqual(trace.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736")
+        self.assertEqual(span.parent_span_id, "00f067aa0ba902b7")
 
 
 class OutcomeEconomicsTests(unittest.TestCase):

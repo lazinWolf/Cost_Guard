@@ -6,6 +6,8 @@ Follows OpenTelemetry standards for LLM workflows, RAG pipelines, and agent loop
 from __future__ import annotations
 
 import contextvars
+import hashlib
+import math
 import os
 import threading
 import time
@@ -17,6 +19,8 @@ from uuid import uuid4
 # Context variables for automatic span hierarchy propagation
 _CURRENT_TRACE: contextvars.ContextVar[Optional[Trace]] = contextvars.ContextVar("_CURRENT_TRACE", default=None)
 _CURRENT_SPAN: contextvars.ContextVar[Optional[Span]] = contextvars.ContextVar("_CURRENT_SPAN", default=None)
+# Parent span id received from an upstream service (W3C traceparent), used for the root span.
+_REMOTE_PARENT: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("_REMOTE_PARENT", default=None)
 
 
 @dataclass
@@ -93,7 +97,7 @@ class Trace:
     def to_dict(self) -> Dict[str, Any]:
         total_prompt_tokens = sum(s.attributes.get("prompt_tokens", 0) for s in self.spans)
         total_completion_tokens = sum(s.attributes.get("completion_tokens", 0) for s in self.spans)
-        total_cost_usd = sum(float(s.attributes.get("cost_usd", 0.0)) for s in self.spans)
+        total_cost_usd = sum(float(s.attributes.get("cost_usd") or 0.0) for s in self.spans)
 
         return {
             "trace_id": self.trace_id,
@@ -113,18 +117,37 @@ class Trace:
         }
 
 
+_HEX = set("0123456789abcdef")
+
+
+def _valid_hex_id(value: Optional[str], length: int) -> bool:
+    return bool(value) and len(value) == length and set(value) <= _HEX and set(value) != {"0"}
+
+
+def _hex_id(value: str, length: int) -> str:
+    """Return `value` if it is a valid W3C/OTel id, else a stable hex digest of it."""
+    if _valid_hex_id(value, length):
+        return value
+    return hashlib.sha256(value.encode()).hexdigest()[:length]
+
+
 class TraceContext:
-    def __init__(self, tracer: ObservabilityTracer, name: str, metadata: Optional[Dict[str, Any]] = None):
+    def __init__(self, tracer: ObservabilityTracer, name: str, metadata: Optional[Dict[str, Any]] = None,
+                 trace_id: Optional[str] = None, remote_parent_span_id: Optional[str] = None):
         self.tracer = tracer
         self.trace = Trace(
-            trace_id=uuid4().hex[:16],
+            trace_id=trace_id if _valid_hex_id(trace_id, 32) else uuid4().hex,
             name=name,
             metadata=metadata or {},
+        )
+        self.remote_parent_span_id = (
+            remote_parent_span_id if _valid_hex_id(remote_parent_span_id, 16) else None
         )
         self.token = None
 
     def __enter__(self) -> Trace:
         self.token = _CURRENT_TRACE.set(self.trace)
+        self._remote_parent_token = _REMOTE_PARENT.set(self.remote_parent_span_id)
         return self.trace
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -134,6 +157,7 @@ class TraceContext:
             self.trace.finish(status="ok")
         self.tracer._record_trace(self.trace)
         _CURRENT_TRACE.reset(self.token)
+        _REMOTE_PARENT.reset(self._remote_parent_token)
 
 
 class SpanContext:
@@ -161,10 +185,10 @@ class SpanContext:
             self._temp_trace_ctx = None
 
         parent_span = _CURRENT_SPAN.get()
-        parent_id = parent_span.span_id if parent_span else None
+        parent_id = parent_span.span_id if parent_span else _REMOTE_PARENT.get()
 
         self.span = Span(
-            span_id=uuid4().hex[:12],
+            span_id=uuid4().hex[:16],
             trace_id=current_trace.trace_id,
             name=self.name,
             kind=self.kind,
@@ -184,25 +208,54 @@ class SpanContext:
             if exc_type is not None:
                 self.span.finish(status="error", error=str(exc_val))
             else:
-                self.span.finish(status="ok")
+                # Keep an error status set explicitly inside the span.
+                self.span.finish(status=self.span.status)
         if self.token:
             _CURRENT_SPAN.reset(self.token)
         if self._temp_trace_ctx:
             self._temp_trace_ctx.__exit__(exc_type, exc_val, exc_tb)
 
 
+_OTEL_SPAN_KIND = {"internal": 1, "workflow": 1, "retrieval": 1, "evaluation": 1, "tool": 1,
+                   "server": 2, "llm": 3}
+
+
+def _percentile(sorted_values: List[float], q: float) -> Optional[float]:
+    """Nearest-rank percentile (the same rule as the economic engine's p95)."""
+    if not sorted_values:
+        return None
+    return sorted_values[max(math.ceil(q * len(sorted_values)) - 1, 0)]
+
+
+def _otel_attribute(key: str, value: Any) -> Dict[str, Any]:
+    if isinstance(value, bool):
+        typed = {"boolValue": value}
+    elif isinstance(value, int):
+        typed = {"intValue": str(value)}
+    elif isinstance(value, (float, Decimal)):
+        typed = {"doubleValue": float(value)}
+    else:
+        typed = {"stringValue": str(value)}
+    return {"key": key, "value": typed}
+
+
 class ObservabilityTracer:
     """Central Telemetry and Tracing Collector."""
 
-    def __init__(self, max_traces: int = 500):
+    def __init__(self, max_traces: int = 500, seed_demo: Optional[bool] = None):
         self._traces: List[Trace] = []
         self._lock = threading.Lock()
         self.max_traces = max_traces
         self._cached_metrics: Optional[Dict[str, Any]] = None
-        self._seed_demo_traces()
+        if seed_demo is None:
+            seed_demo = os.environ.get("COSTGUARD_DEMO") == "1"
+        if seed_demo:
+            self._seed_demo_traces()
 
-    def start_trace(self, name: str, metadata: Optional[Dict[str, Any]] = None) -> TraceContext:
-        return TraceContext(self, name, metadata)
+    def start_trace(self, name: str, metadata: Optional[Dict[str, Any]] = None, *,
+                    trace_id: Optional[str] = None,
+                    remote_parent_span_id: Optional[str] = None) -> TraceContext:
+        return TraceContext(self, name, metadata, trace_id, remote_parent_span_id)
 
     def start_span(
         self,
@@ -218,6 +271,8 @@ class ObservabilityTracer:
             if len(self._traces) > self.max_traces:
                 self._traces.pop(0)
             self._cached_metrics = None
+        if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
+            threading.Thread(target=self.export_to_otlp, kwargs={"traces": [trace]}, daemon=True).start()
 
     def list_traces(self, limit: int = 50, status: Optional[str] = None) -> List[Dict[str, Any]]:
         with self._lock:
@@ -238,125 +293,95 @@ class ObservabilityTracer:
             if self._cached_metrics is not None:
                 return dict(self._cached_metrics)
 
-            if not self._traces:
-                res = {
-                    "total_traces": 0,
-                    "total_spans": 0,
-                    "mean_latency_ms": 0.0,
-                    "p50_latency_ms": 0.0,
-                    "p95_latency_ms": 0.0,
-                    "avg_ttft_ms": 0.0,
-                    "total_prompt_tokens": 0,
-                    "total_completion_tokens": 0,
-                    "total_tokens": 0,
-                    "tokens_per_second": 0.0,
-                    "error_rate_percent": 0.0,
-                    "spans_by_kind": {},
-                    "total_cost_usd": 0.0,
-                }
-                self._cached_metrics = res
-                return res
+            traces = self._traces
+            all_spans = [s for t in traces for s in t.spans]
+            latencies = sorted(t.latency_ms for t in traces)
+            llm_spans = [s for s in all_spans if s.kind == "llm"]
 
-            latencies = sorted(t.latency_ms for t in self._traces)
-            total_spans = sum(len(t.spans) for t in self._traces)
-            all_spans = [s for t in self._traces for s in t.spans]
+            def numeric(name: str, spans=all_spans) -> List[float]:
+                return [
+                    s.attributes[name] for s in spans
+                    if isinstance(s.attributes.get(name), (int, float))
+                    and not isinstance(s.attributes.get(name), bool)
+                ]
 
-            p50 = latencies[int(len(latencies) * 0.50)]
-            p95 = latencies[min(int(len(latencies) * 0.95), len(latencies) - 1)]
-            mean_lat = round(sum(latencies) / len(latencies), 2)
-
-            ttft_values = [
-                s.attributes["ttft_ms"]
-                for s in all_spans
-                if "ttft_ms" in s.attributes and isinstance(s.attributes["ttft_ms"], (int, float))
-            ]
-            avg_ttft = round(sum(ttft_values) / len(ttft_values), 2) if ttft_values else 24.5
-
-            prompt_toks = sum(s.attributes.get("prompt_tokens", 0) for s in all_spans)
-            comp_toks = sum(s.attributes.get("completion_tokens", 0) for s in all_spans)
-            total_toks = prompt_toks + comp_toks
-
-            total_gen_time_sec = sum(
-                s.latency_ms / 1000.0 for s in all_spans if s.kind == "llm" and s.latency_ms > 0
-            )
-            tokens_per_sec = (
-                round(comp_toks / total_gen_time_sec, 1) if total_gen_time_sec > 0 else 42.0
-            )
-
-            error_count = sum(1 for t in self._traces if t.status == "error")
-            error_rate = round((error_count / len(self._traces)) * 100.0, 2)
-
+            ttft_values = numeric("ttft_ms", llm_spans)
+            prompt_toks = int(sum(numeric("prompt_tokens")))
+            comp_toks = int(sum(numeric("completion_tokens")))
+            gen_seconds = sum(s.latency_ms / 1000.0 for s in llm_spans if s.latency_ms > 0)
             spans_by_kind: Dict[str, int] = {}
             for s in all_spans:
                 spans_by_kind[s.kind] = spans_by_kind.get(s.kind, 0) + 1
 
-            total_cost = sum(float(s.attributes.get("cost_usd", 0.0)) for s in all_spans)
-
-            return {
-                "total_traces": len(self._traces),
-                "total_spans": total_spans,
-                "mean_latency_ms": mean_lat,
-                "p50_latency_ms": p50,
-                "p95_latency_ms": p95,
-                "avg_ttft_ms": avg_ttft,
+            # Unknown values are None rather than invented defaults.
+            res = {
+                "total_traces": len(traces),
+                "total_spans": len(all_spans),
+                "synthetic_traces": sum(1 for t in traces if t.metadata.get("synthetic")),
+                "simulated_llm_calls": sum(1 for s in llm_spans if s.attributes.get("simulated")),
+                "mean_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
+                "p50_latency_ms": _percentile(latencies, 0.50),
+                "p95_latency_ms": _percentile(latencies, 0.95),
+                "avg_ttft_ms": round(sum(ttft_values) / len(ttft_values), 2) if ttft_values else None,
                 "total_prompt_tokens": prompt_toks,
                 "total_completion_tokens": comp_toks,
-                "total_tokens": total_toks,
-                "tokens_per_second": tokens_per_sec,
-                "error_rate_percent": error_rate,
+                "total_tokens": prompt_toks + comp_toks,
+                "tokens_per_second": round(comp_toks / gen_seconds, 1) if gen_seconds > 0 else None,
+                "error_rate_percent": (
+                    round(sum(1 for t in traces if t.status == "error") / len(traces) * 100.0, 2)
+                    if traces else None
+                ),
                 "spans_by_kind": spans_by_kind,
-                "total_cost_usd": round(total_cost, 6),
+                "total_cost_usd": round(sum(numeric("cost_usd")), 6),
             }
             self._cached_metrics = res
-            return res
+            return dict(res)
 
-    def export_otel(self) -> Dict[str, Any]:
-        """Exports traces in OpenTelemetry standard JSON format."""
+    def export_otel(self, traces: Optional[List[Trace]] = None) -> Dict[str, Any]:
+        """Export traces as OTLP/JSON (one resource, one instrumentation scope)."""
         with self._lock:
-            resource_spans = []
-            for trace in self._traces:
-                otel_spans = []
-                for s in trace.spans:
-                    # Format as 32-hex trace ID and 16-hex span ID for strict OTel spec
-                    formatted_trace_id = trace.trace_id.replace("-", "").zfill(32)[:32]
-                    formatted_span_id = s.span_id.replace("-", "").zfill(16)[:16]
-                    formatted_parent_id = s.parent_span_id.replace("-", "").zfill(16)[:16] if s.parent_span_id else ""
+            selected = list(self._traces) if traces is None else list(traces)
+        otel_spans = []
+        for trace in selected:
+            trace_id = _hex_id(trace.trace_id, 32)
+            for s in trace.spans:
+                span = {
+                    "traceId": trace_id,
+                    "spanId": _hex_id(s.span_id, 16),
+                    "name": s.name,
+                    "kind": _OTEL_SPAN_KIND.get(s.kind, 1),
+                    "startTimeUnixNano": str(int(s.start_time * 1e9)),
+                    "endTimeUnixNano": str(int((s.end_time or s.start_time) * 1e9)),
+                    "status": {"code": 1 if s.status == "ok" else 2},
+                    "attributes": [_otel_attribute(k, v) for k, v in s.attributes.items()]
+                    + [_otel_attribute("costguard.span_kind", s.kind)],
+                    "events": [
+                        {"name": e.name, "timeUnixNano": str(int(e.timestamp * 1e9)),
+                         "attributes": [_otel_attribute(k, v) for k, v in e.attributes.items()]}
+                        for e in s.events
+                    ],
+                }
+                if s.parent_span_id:
+                    span["parentSpanId"] = _hex_id(s.parent_span_id, 16)
+                otel_spans.append(span)
+        return {"resourceSpans": [{
+            "resource": {"attributes": [
+                _otel_attribute("service.name", os.environ.get("OTEL_SERVICE_NAME", "costguard")),
+            ]},
+            "scopeSpans": [{"scope": {"name": "costguard.observability"}, "spans": otel_spans}],
+        }]}
 
-                    otel_spans.append({
-                        "traceId": formatted_trace_id,
-                        "spanId": formatted_span_id,
-                        "parentSpanId": formatted_parent_id,
-                        "name": s.name,
-                        "kind": s.kind.upper(),
-                        "startTimeUnixNano": int(s.start_time * 1e9),
-                        "endTimeUnixNano": int((s.end_time or s.start_time) * 1e9),
-                        "status": {"code": 1 if s.status == "ok" else 2},
-                        "attributes": [
-                            {"key": k, "value": {"stringValue": str(v)}}
-                            for k, v in s.attributes.items()
-                        ],
-                    })
-                resource_spans.append({
-                    "resource": {
-                        "attributes": [
-                            {"key": "service.name", "value": {"stringValue": "costguard-observability"}},
-                            {"key": "service.version", "value": {"stringValue": "1.0.0"}},
-                        ]
-                    },
-                    "scopeSpans": [{"spans": otel_spans}],
-                })
-            return {"resourceSpans": resource_spans}
-
-    def export_to_otlp(self, endpoint: Optional[str] = None) -> bool:
-        """Forward current traces to an OpenTelemetry Collector via OTLP/HTTP."""
-        target_endpoint = endpoint or os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
-        if not target_endpoint:
+    def export_to_otlp(self, endpoint: Optional[str] = None, traces: Optional[List[Trace]] = None) -> bool:
+        """POST traces to an OTLP/HTTP collector (OTEL_EXPORTER_OTLP_ENDPOINT, base URL or full path)."""
+        target = endpoint or os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+        if not target:
             return False
+        if not target.rstrip("/").endswith("/v1/traces"):
+            target = target.rstrip("/") + "/v1/traces"
         try:
             import httpx
-            payload = self.export_otel()
             with httpx.Client(timeout=3.0) as client:
-                res = client.post(target_endpoint, json=payload, headers={"Content-Type": "application/json"})
+                res = client.post(target, json=self.export_otel(traces))
                 return res.status_code in (200, 202)
         except Exception:
             return False
@@ -425,6 +450,7 @@ class ObservabilityTracer:
         t1.spans = [s1_root, s1_retrieval, s1_llm, s1_eval]
         t1.end_time = now - 119.55
         t1.latency_ms = 450.0
+        t1.metadata["synthetic"] = True
         self._traces.append(t1)
 
         # Seed 2: Bloated PR Regression Trace (Candidate k=8)
@@ -489,6 +515,7 @@ class ObservabilityTracer:
         t2.end_time = now - 58.85
         t2.latency_ms = 1150.0
         t2.status = "error"
+        t2.metadata["synthetic"] = True
         self._traces.append(t2)
 
 
@@ -500,17 +527,14 @@ def extract_w3c_trace_context(headers: Dict[str, str]) -> tuple[Optional[str], O
     """Extract trace_id and parent_span_id from standard W3C 'traceparent' header.
     Format: 00-{trace_id}-{parent_id}-{flags}
     """
-    traceparent = headers.get("traceparent") or headers.get("Traceparent")
-    if not traceparent:
-        return None, None
+    traceparent = (headers.get("traceparent") or headers.get("Traceparent") or "").strip().lower()
     parts = traceparent.split("-")
-    if len(parts) >= 4 and parts[0] == "00":
+    if (len(parts) == 4 and parts[0] == "00" and len(parts[3]) == 2 and set(parts[3]) <= _HEX
+            and _valid_hex_id(parts[1], 32) and _valid_hex_id(parts[2], 16)):
         return parts[1], parts[2]
     return None, None
 
 
 def inject_w3c_trace_context(trace_id: str, span_id: str) -> Dict[str, str]:
     """Generate standard W3C 'traceparent' header for distributed context propagation."""
-    clean_trace = trace_id.replace("-", "").zfill(32)[:32]
-    clean_span = span_id.replace("-", "").zfill(16)[:16]
-    return {"traceparent": f"00-{clean_trace}-{clean_span}-01"}
+    return {"traceparent": f"00-{_hex_id(trace_id, 32)}-{_hex_id(span_id, 16)}-01"}

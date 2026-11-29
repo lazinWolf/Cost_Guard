@@ -13,31 +13,36 @@ app = FastAPI(
 )
 
 
+# Health checks, telemetry reads and status polling would otherwise evict real traces.
+UNTRACED_PREFIXES = ("/health", "/api/v1/ready", "/api/v1/observability", "/static", "/favicon")
+UNTRACED_POLLING = ("/api/v1/jobs/", "/api/v1/investigations/")
+
+
+def _traced(request: Request) -> bool:
+    path = request.url.path
+    if path.startswith(UNTRACED_PREFIXES):
+        return False
+    return not (request.method == "GET" and path.startswith(UNTRACED_POLLING))
+
+
 @app.middleware("http")
 async def otel_tracing_middleware(request: Request, call_next):
-    # Extract distributed W3C TraceContext if forwarded from upstream gateway/ingress
+    if not _traced(request):
+        return await call_next(request)
+    # Join the caller's distributed trace when a valid W3C traceparent is forwarded.
     trace_id, parent_id = extract_w3c_trace_context(dict(request.headers))
-    path = request.url.path
-
-    # Track requests with OpenTelemetry spans
-    with tracer.start_span(f"http_{request.method}_{path}", kind="workflow") as span:
-        span.set_attribute("http.method", request.method)
-        span.set_attribute("http.url", str(request.url))
-        span.set_attribute("http.route", path)
-        if parent_id:
-            span.set_attribute("otel.parent_span_id", parent_id)
-
-        try:
+    with tracer.start_trace(f"{request.method} {request.url.path}", trace_id=trace_id,
+                            remote_parent_span_id=parent_id):
+        with tracer.start_span(f"{request.method} {request.url.path}", kind="server") as span:
+            span.set_attribute("http.request.method", request.method)
+            span.set_attribute("url.path", request.url.path)
             response = await call_next(request)
-            span.set_attribute("http.status_code", response.status_code)
-            # Inject W3C traceparent header for client/gateway context propagation
-            w3c_headers = inject_w3c_trace_context(span.trace_id, span.span_id)
-            for k, v in w3c_headers.items():
-                response.headers[k] = v
+            span.set_attribute("http.response.status_code", response.status_code)
+            if response.status_code >= 500:
+                span.status = "error"
+            for key, value in inject_w3c_trace_context(span.trace_id, span.span_id).items():
+                response.headers[key] = value
             return response
-        except Exception as exc:
-            span.finish(status="error", error=str(exc))
-            raise exc
 
 
 app.include_router(router)

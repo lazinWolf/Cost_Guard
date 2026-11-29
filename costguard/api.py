@@ -14,7 +14,7 @@ from .analysis import _compare, _mean
 from .economics import case_cost, compare_artifacts
 from .execution import ExecutionArtifact, ExperimentSpec
 from .investigation import AnalystSettings, InvestigationInput
-from .llm import LLMMessage, default_llm_client
+from .llm import LLMError, default_llm_client
 from .models import ComparisonPolicy, PricingCatalog, Schema
 from .observability import tracer
 
@@ -281,22 +281,27 @@ def scenario(data: ScenarioInput):
 
 
 class ChatInput(Schema):
-    messages: list[dict[str, str]]
-    model: str | None = None
-    provider: str | None = None
-    temperature: float = 0.2
-    max_tokens: int = 1024
+    messages: list[dict[str, str]] = Field(min_length=1, max_length=50)
+    model: str | None = Field(default=None, max_length=200)
+    provider: str | None = Field(default=None, max_length=50)
+    temperature: float = Field(default=0.2, ge=0, le=2)
+    max_tokens: int = Field(default=1024, ge=1, le=4096)
+    stream: bool = False
 
 
 @router.post("/llm/chat")
 def llm_chat(data: ChatInput):
-    res = default_llm_client.chat_completion(
-        messages=data.messages,
-        model=data.model,
-        provider=data.provider,
-        temperature=data.temperature,
-        max_tokens=data.max_tokens,
-    )
+    """Traced chat completion. Simulated responses are labelled; provider errors return 502."""
+    if sum(len(m.get("content", "")) for m in data.messages) > 100_000:
+        raise HTTPException(413, "messages are too large")
+    try:
+        res = default_llm_client.chat_completion(
+            messages=data.messages, model=data.model, provider=data.provider,
+            temperature=data.temperature, max_tokens=data.max_tokens, stream=data.stream,
+            allow_simulator_fallback=False if data.provider not in (None, "simulator") else None,
+        )
+    except LLMError as exc:
+        raise HTTPException(502, str(exc)) from exc
     return res.to_dict()
 
 
