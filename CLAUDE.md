@@ -30,7 +30,9 @@ alembic upgrade head
 
 # CLI (same engine as the API)
 python -m costguard gate --baseline B.json --candidate C.json --pricing P.json --policy POL.json
+python -m costguard measure --output run.json      # runs costguard.workload.json (what CI gates)
 # also: import | run [--wait] | baseline | report | scenario
+python simulate_pr_bot.py                          # the PR gate, locally
 ```
 
 Local dev (no full stack): a `.venv` exists; run Postgres alone with `docker compose up -d --wait postgres` and use `DATABASE_URL=postgresql+psycopg://costguard:costguard-local@127.0.0.1:55432/costguard` (host port 55432; the code's default URL points at 5432 with a different password). On Python 3.14 the pinned `psycopg-binary==3.2.9` has no wheel, so it was installed locally as `psycopg[binary]==3.2.13`; Docker/CI use Python 3.12 where the pin works.
@@ -47,13 +49,17 @@ Local dev (no full stack): a `.venv` exists; run Postgres alone with `docker com
 
 **Entry surfaces sharing the same engine:** `main.py` (FastAPI app, HTTP tracing middleware with W3C `traceparent` propagation, `/health`, `/compare`), `costguard/api.py` (`/api/v1/*` JSON routes), `costguard/web.py` + `templates/` (Jinja server-rendered UI), `costguard/__main__.py` (CLI; `gate` exits 0 pass / 1 fail / 2 inconclusive-or-error), `costguard/mcp_server.py` (read-mostly MCP tools), and `costguard/hook.py` (`ArtifactRecorder`/`CaseRecorder` for apps to record their own artifacts).
 
-**LLM + observability.** `llm.py`'s `LLMClient` picks a provider from env vars (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `OLLAMA_BASE_URL`, `GATEWAY_URL`) and falls back to `IntelligentOfflineSimulator` when none are set — this is what keeps tests and demos offline. `observability.py` is a self-contained tracer (`tracer`, spans of kind workflow/retrieval/llm/evaluation) stored in memory, with metrics (P50/P90/P95, TTFT, tokens/s) and OTel JSON export; optional OTLP export via `OTEL_EXPORTER_OTLP_ENDPOINT`.
+**Gate semantics.** `ComparisonPolicy` (models.py) limits are all optional; `has_limits()` must be true for the CLI gate. `max_ecso_increase_percent` is the relative ECSO gate; `success_threshold` (default 0.70) decides success; unscored cases make outcome limits inconclusive unless `unscored_tasks="success"`. ECSO is `None` when there are no successes. Evaluator mismatches between sides are inconclusive.
+
+**LLM + observability.** `llm.py`'s `LLMClient` picks a provider from env vars (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `OLLAMA_BASE_URL`, `GATEWAY_URL`; Anthropic only via the gateway), else the labelled `simulator` provider. Usage comes from the provider (or is missing), cost from a `PricingCatalog` (or `None`), TTFT only when `stream=True`; failed calls fall back visibly (`fallback_reason`) or raise `LLMError` with `allow_simulator_fallback=False`. `chat_completion(recorder=case)` records into a `hook.CaseRecorder`. `observability.py` is an in-memory tracer with nearest-rank percentiles, OTLP/JSON export, and push to `OTEL_EXPORTER_OTLP_ENDPOINT` (base URL); demo traces only with `COSTGUARD_DEMO=1`. Never add invented defaults to metrics or demo fixtures to UI pages: missing data is `None`/empty state.
 
 **Env flags:** `DATABASE_URL`, `GATEWAY_URL`, `BIFROST_VIRTUAL_KEY` (sent as `x-bf-vk`), `BIFROST_PUBLIC_URL`, `COSTGUARD_DEMO=1` (enables demo-seeding endpoints/UI and the `demo/mock_provider.py` profile).
 
 ## Other pieces
 
-- `demo_rag.py`, `demo_eval.py`, `simulate_pr_bot.py`: standalone demo scripts.
+- `demo_rag.py`, `demo_eval.py`, `simulate_pr_bot.py`: standalone demo scripts (all figures computed at run time).
 - `examples/`: sample comparison request and experiment specs (`validate.sh` asserts `examples/comparison.json` yields policy `fail`).
-- CI: `.github/workflows/ci.yaml` (Compose build → unit tests → e2e → validate.sh); `costguard_ai_devops.yml` runs tests + a gate on `examples/comparison.json` and posts a PR comment; `deploy-k8s.yaml` deploys `k8s/`. OpenShift manifests and `deploy.sh` are in `openshift/`.
+- CI: `.github/workflows/ci.yaml` (Compose build → unit tests → e2e → validate.sh); `pr-gate.yml` measures `costguard.workload.json` at the base commit and PR head and gates them with `examples/policy.json`/`pricing.json` from the base; `manifests.yaml` schema-validates `k8s/` and `openshift/` (nothing is deployed; manifests are untested on a cluster).
+- `rag_qa.py`'s indexed corpus includes README.md and VISION.md, so editing them changes the measured workload the PR gate compares.
+- Tests that construct `ObservabilityTracer` should pass `seed_demo=False` (CI sets `COSTGUARD_DEMO=1`).
 - `docs/` contains academic write-ups (research paper, reports, slides), not developer docs.

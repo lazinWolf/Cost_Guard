@@ -1,203 +1,157 @@
 # CostGuard
 
-**CostGuard** is an **economic intelligence, profiling, distributed observability, and pre-deployment regression-testing layer for AI applications and agentic workloads**.
+CostGuard is a pre-deployment gate for LLM changes. It measures a workload before and after a
+change (a prompt, a model, a retrieval setting), records both runs as **execution artifacts**, and
+decides whether the change is acceptable by its **Effective Cost per Successful Outcome (ECSO)**,
+not just its cost per call:
 
-CostGuard helps engineering teams understand the financial, behavioral, and quality consequences of an AI/LLM change *before it reaches production*: what became more expensive, why, whether latency or task success rates regressed, and whether proposed modifications satisfy explicit economic policies.
+```
+ECSO = total spend / successful tasks
+```
 
----
+A cheaper model that fails more often can raise ECSO; a pricier prompt that succeeds more often can
+lower it. The gate returns one of three verdicts, and **inconclusive is never treated as a pass**:
 
-## Key Pillars
+| Verdict | CLI exit | Meaning |
+| --- | --- | --- |
+| `pass` | 0 | Evidence is complete and every policy limit holds |
+| `fail` | 1 | Evidence is complete and a limit is breached |
+| `inconclusive` | 2 | The evidence cannot support a verdict: missing or estimated usage, unpriced models, failed or unscored cases, different case sets or evaluators |
 
-### 1. Unified LLM Execution Engine
-- **Multi-Provider Support**: Direct integration with OpenAI (`gpt-4o`, `gpt-4o-mini`), Google Gemini (`gemini-1.5-flash`), Anthropic (`claude-3-5-sonnet`), Groq (`llama-3.3-70b`), local Ollama (`llama3`), and OpenAI-compatible gateways (e.g., Bifrost).
-- **Intelligent Contextual Fallback (`IntelligentOfflineSimulator`)**: Built-in offline simulator that enables complete local development, demonstration, and automated test execution without external paid API keys.
-- **RAG Codebase & Policy Q&A**: Semantic document indexing and grounded LLM synthesis via `CostGuardRAGBot`.
+## How the pieces fit
 
-### 2. Distributed Observability & Telemetry
-- **OpenTelemetry Standard Tracing**: Full parent-child span hierarchy tracking complete task lifecycles: `workflow` $\rightarrow$ `retrieval` $\rightarrow$ `llm` $\rightarrow$ `evaluation`.
-- **Granular Latency & Token Metrics**:
-  - **Streaming TTFT (Time To First Token)** tracking.
-  - **P50 / P90 / P95 Latency** profiling.
-  - **Token Throughput (tokens/second)** and Prompt vs. Completion token distribution.
-  - **Error and Regression Rates** across workflow executions.
-- **Observability Dashboard (`/observability`)**:
-  - Interactive telemetry KPI cards.
-  - Hierarchical visual waterfall / Gantt latency flame bars for each trace.
-  - Live interactive LLM sandbox.
-  - One-click OpenTelemetry standard JSON export.
+```
+measure ──► ExecutionArtifact ──► compare + gate ──► same verdict in:
+(runner via gateway,  (cases → calls,    (costguard/economics.py,   • CI PR check + comment
+ hook in your app,     usage source,      costguard/analysis.py)    • CLI  python -m costguard gate
+ costguard measure)    steps, scores)                               • Web UI and REST API
+                                                                    • MCP  check_gate tool
+                                                                    • Android alerts feed
+```
 
-### 3. Economics of Successful Outcomes (Unit Economics)
-Traditional AI monitoring measures raw cost per token or cost per API call, which fails to capture real workflow value. CostGuard pioneers **Outcome Economics**:
-- **Cost per Task ($/Task)**: Total workload spend divided by total attempted requests.
-- **Effective Cost per Successful Outcome (ECSO - $/Success)**:
-  $$\text{ECSO} = \frac{\text{Total Workload Cost}}{\text{Successful Tasks}} = \frac{\text{Cost per Attempt}}{\text{Task Success Rate}}$$
-  *Catches hidden economic regressions where a cheaper model fails more frequently, doubling the effective cost per completed outcome.*
-- **Wasted Spend ($ & %)**: Quantifies capital lost to failed tasks, validation rejections, and unnecessary retries.
-- **Economic Efficiency Score**: Successful business outcomes delivered per $100 budget.
-- **CI/CD Regression Gates**: Automated policies enforcing caps on `max_candidate_cost_per_successful_task_usd`, `min_candidate_task_success_rate_percent`, and `max_candidate_wasted_spend_percent`.
+## Status
 
----
+| Part | State |
+| --- | --- |
+| Comparison engine, ECSO gate, evidence rules | Tested (unit tests) |
+| CLI (`gate`, `measure`, `run`, `import`, …), REST API, web UI, Postgres job queue and runner, LLM investigator, MCP server | Tested end to end on the Compose stack (`tests/e2e.py`, run in CI) |
+| PR gate workflow (`.github/workflows/pr-gate.yml`) | Runs on pull requests; locally reproducible with `simulate_pr_bot.py` |
+| Offline simulator and its prices | Illustrative. Token counts are exact for the text sent, prices are made up, and no model is called. Output says so |
+| RAG Q&A demo (`costguard/rag_qa.py`) | A small lexical retriever over this repo's docs; it is the workload CI measures |
+| Android client (`android/`) | Not compiled here or in CI (no Gradle wrapper); see `android/README.md` |
+| Kubernetes / OpenShift (`k8s/`, `openshift/`) | Schema-validated in CI, never deployed; see `k8s/README.md` |
 
 ## Quickstart
 
-### 1. Installation
-Clone the repository and install dependencies:
-
 ```bash
-git clone https://github.com/NishchayVashishtha/CostGuard.git
-cd CostGuard
+python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
+python -m unittest discover          # no database or API keys needed
+python simulate_pr_bot.py            # the CI gate, locally: top_k 2 → 6 fails on ECSO
 ```
 
-### 2. Start the Local Web Server
-Launch the FastAPI application with live hot-reloading:
+### Full stack (Postgres, API/UI, runner, Bifrost gateway, mock provider)
 
 ```bash
-python -m uvicorn main:app --host 127.0.0.1 --port 8000
-```
-
-Open in your browser:
-- **Observability Dashboard**: [http://localhost:8000/observability](http://localhost:8000/observability)
-- **Overview & Reports**: [http://localhost:8000/](http://localhost:8000/)
-- **Interactive OpenAPI Docs**: [http://localhost:8000/docs](http://localhost:8000/docs)
-
----
-
-## Live Demonstrations
-
-CostGuard includes three ready-to-run demonstration scripts:
-
-### A. Live RAG + LLM + Observability Demonstration
-Demonstrates grounded semantic retrieval, live LLM generation, distributed tracing with TTFT, and context inflation profiling ($k=2$ vs $k=8$ chunks):
-
-```bash
-python demo_rag.py
-```
-
-### B. Mid-Semester Project Evaluation & Gating
-Demonstrates baseline vs candidate workload comparison, quantitative unit economics, policy enforcement, and autonomous AI investigator root-cause diagnosis:
-
-```bash
-python demo_eval.py
-```
-
-### C. CI/CD Automated PR Review Bot Simulator
-Emulates an automated GitHub Actions PR reviewer (Sweep.dev / CodiumAI style) that evaluates Pull Request economic impact and blocks merge on policy violations:
-
-```bash
-python simulate_pr_bot.py
-```
-
----
-
-## Running the Automated Test Suite
-
-Run the complete test suite (39 unit and integration tests covering analysis, execution, RAG pipeline, LLMs, distributed tracing, and outcome economics):
-
-```bash
-python -m unittest discover -v
-```
-
----
-
-## Academic Research Paper & Methodology
-
-CostGuard's theoretical foundations and empirical benchmarks are published in the accompanying research paper:
-
-📄 **[CostGuard Research Paper: Pre-Deployment Economic Regression Testing, Distributed OpenTelemetry Profiling, and Effective Outcome Economics for Agentic AI Workloads](docs/RESEARCH_PAPER.md)**
-
-Key contributions:
-- Mathematical derivation of **Effective Cost per Successful Outcome (ECSO)** and **Wasted Capital**.
-- Distributed parent-child OTel span hierarchy for multi-agent loops and compound AI systems.
-- Benchmark analysis of context window inflation regressions ($k=2 \rightarrow k=8$).
-- Multi-tier query caching architecture reducing dashboard response times from multi-second scans to **<15ms**.
-
----
-
-## Cloud-Native Project Automation: Kubernetes & Red Hat OpenShift
-
-CostGuard includes enterprise-ready declarative infrastructure manifests:
-
-### A. Kubernetes Deployment
-Located in [`k8s/`](k8s/):
-- **`k8s/deployment.yaml`**: CostGuard API deployment with dual replicas, liveness/readiness probes, and PostgreSQL container.
-- **`k8s/service.yaml` & `k8s/ingress.yaml`**: ClusterIP and NGINX ingress controller configuration.
-- **`k8s/hpa.yaml`**: Horizontal Pod Autoscaler targeting 70% CPU and 80% Memory utilization.
-- **`k8s/otel-collector.yaml`**: OpenTelemetry Collector sidecar with OTLP receivers and Prometheus exporter.
-
-Deploy to any Kubernetes cluster:
-```bash
-kubectl apply -f k8s/namespace.yaml
-kubectl apply -f k8s/
-```
-
-### B. Red Hat OpenShift Deployment Automation
-Located in [`openshift/`](openshift/):
-- **`openshift/buildconfig.yaml`**: OpenShift BuildConfig with automated Git Source-to-Image (S2I) / Docker build triggers.
-- **`openshift/route.yaml`**: OpenShift Route with Edge TLS termination and automatic SSL certificate handling.
-- **`openshift/deploy.sh`**: One-command automated deployment script via the `oc` CLI.
-
-Deploy to OpenShift:
-```bash
-chmod +x openshift/deploy.sh
-./openshift/deploy.sh
-```
-
----
-
-## OpenTelemetry Standard Integration
-
-CostGuard natively supports OpenTelemetry specifications:
-- **W3C Distributed Trace Context**: Automatically extracts and injects standard `traceparent` headers (`00-{trace_id}-{span_id}-01`) across all HTTP calls.
-- **OTel Collector Sidecar**: Configured via `otel-collector-config.yaml` to stream traces to Jaeger, SigNoz, or Prometheus.
-- **One-Click OTel JSON Export**: Available at `/api/v1/observability/otel`.
-
----
-
-## Android Mobile Application
-
-CostGuard features a dedicated native mobile application built with **Kotlin**, **Jetpack Compose**, and **Material 3**:
-
-📱 **[CostGuard Android App Documentation](android/README.md)**
-
-Features:
-- **Real-Time Telemetry Dashboard**: Live KPI cards for P95 Latency, Streaming TTFT, Token Throughput, and ECSO.
-- **Distributed Trace Explorer**: Inspect OpenTelemetry traces and span waterfall flame bars directly on mobile.
-- **CI/CD Policy Regression Alerts**: Immediate notification feed when Pull Requests breach economic regression limits.
-- **Dynamic Endpoint Configuration**: Connect to local dev server (`10.0.2.2:8001`), Wi-Fi IP, or production OpenShift Route.
-
----
-
-## REST API Overview
-
-| Method | Endpoint | Description |
-| :--- | :--- | :--- |
-| `GET` | `/health` | Service health check |
-| `POST` | `/api/v1/llm/chat` | Execute chat completion with automated observability tracing |
-| `GET` | `/api/v1/observability/traces` | List recent distributed traces and span hierarchies |
-| `GET` | `/api/v1/observability/traces/{id}`| Retrieve detailed span waterfall for a specific trace |
-| `GET` | `/api/v1/observability/metrics` | Retrieve aggregated latency, TTFT, token throughput & error rates |
-| `GET` | `/api/v1/observability/otel` | Export traces in OpenTelemetry standard JSON format |
-| `POST` | `/compare` | Stateless economic regression comparison for two workloads |
-| `GET` | `/api/v1/comparisons` | List saved workload comparisons |
-| `POST` | `/api/v1/scenarios` | Evaluate hypothetical repricing scenarios |
-
----
-
-## Docker Compose (Optional Full Stack)
-
-For containerized environments with PostgreSQL and the Bifrost gateway:
-
-```bash
-# Copy local configuration
 cp .env.example .env
-
-# Start demo profile
-COSTGUARD_DEMO=1 docker compose --profile demo up -d --build
+COSTGUARD_DEMO=1 docker compose --profile demo up -d --build --wait
+# browse http://localhost:8000 — "Create demo comparison" runs real jobs via the mock provider
+docker compose --profile demo exec -T app python -m tests.e2e
 ```
 
----
+Without the demo profile, point the runner at any OpenAI-compatible gateway with `GATEWAY_URL`
+(and `BIFROST_VIRTUAL_KEY` for Bifrost). To run against Postgres alone:
+`docker compose up -d --wait postgres` and
+`DATABASE_URL=postgresql+psycopg://costguard:costguard-local@127.0.0.1:55432/costguard alembic upgrade head`.
+
+## Producing evidence
+
+**From your own application.** Record each evaluation case with the hook and write an artifact:
+
+```python
+from decimal import Decimal
+from costguard.hook import ArtifactRecorder
+from costguard.models import PricingCatalog
+
+pricing = PricingCatalog.model_validate_json(open("examples/pricing.json").read())
+recorder = ArtifactRecorder(suite_id="support-bot", name="prompt-v2", pricing=pricing)
+with recorder.case("refund") as case:
+    # ... call your model; record what the provider reported ...
+    case.record_call(provider="simulator", model="offline-simulator",
+                     input_tokens=812, output_tokens=95, latency_ms=Decimal("640"))
+    case.score(Decimal("1"), evaluator="exact-answer:v1")
+open("candidate.json", "w").write(recorder.artifact().model_dump_json(indent=2))
+```
+
+`costguard.llm.LLMClient().chat_completion(..., recorder=case)` records calls for you, using the
+provider's reported usage (or marking it missing).
+
+**Through the runner.** Queue an `ExperimentSpec` (`examples/experiment_*.json`) with
+`python -m costguard run spec.json --wait` or `POST /api/v1/jobs`; the runner executes each case
+through the gateway and saves the artifact.
+
+**This repository's workload.** `python -m costguard measure --output run.json` runs the RAG suite
+configured in `costguard.workload.json`.
+
+## Gating
+
+```bash
+python -m costguard gate --baseline base.json --candidate candidate.json \
+  --pricing examples/pricing.json --policy examples/policy.json \
+  --markdown-output report.md          # exit 0 / 1 / 2
+```
+
+Policy limits (any subset; at least one is required):
+
+| Field | Limit |
+| --- | --- |
+| `max_ecso_increase_percent` | Candidate ECSO vs baseline ECSO (e.g. `20` allows 1.2×) |
+| `max_candidate_cost_per_successful_task_usd` | Absolute ECSO cap |
+| `min_candidate_task_success_rate_percent`, `max_candidate_wasted_spend_percent` | Outcome limits |
+| `max_cost_increase_percent`, `max_candidate_cost_per_request_usd`, `max_monthly_cost_usd` | Cost limits |
+| `min_candidate_quality_score`, `max_candidate_mean_latency_ms` | Quality and latency |
+| `max_candidate_model_calls_per_case`, `…retries…`, `…tool_steps…`, `…agent_steps…` | Behaviour limits |
+
+A case succeeds when its score is at least `success_threshold` (default `0.70`). Outcome limits
+are inconclusive while cases are unscored, unless the policy sets `"unscored_tasks": "success"`.
+
+### In CI
+
+`.github/workflows/pr-gate.yml` checks out the base commit and the PR head, runs
+`costguard measure` on each, and gates them with the **policy and pricing from the base commit**,
+so a pull request cannot relax its own limits. The report goes to the job summary and one updated
+PR comment (skipped for fork PRs). Both `fail` and `inconclusive` fail the check. Change
+`costguard.workload.json` (for example `top_k`) in a PR to see it work.
+
+## Other surfaces
+
+- **REST API**: OpenAPI at `/docs`. Artifacts, suites, baselines, jobs, comparisons,
+  scenarios (re-pricing), investigations, `/api/v1/ready`, and stateless `POST /compare`.
+- **Investigator**: `POST /api/v1/investigations` runs a bounded, tool-calling LLM over a saved
+  comparison (call and spend limits; its own cost is recorded separately) and may propose an
+  experiment you can run and compare from the UI.
+- **MCP server** (read-only, stdio): `list_runs`, `get_run`, `list_reports`, `get_report`,
+  `compare_saved_runs`, `check_gate`, `inspect_hotspots`, `reprice_saved_run`,
+  `list_investigations`, `get_investigation`.
+  ```bash
+  claude mcp add costguard -e DATABASE_URL=postgresql+psycopg://... -- python -m costguard.mcp_server
+  ```
+- **Observability**: an in-process tracer with W3C `traceparent` propagation, span waterfalls at
+  `/observability`, percentiles, and OTLP/JSON export (`/api/v1/observability/otel`, or pushed
+  automatically when `OTEL_EXPORTER_OTLP_ENDPOINT` is set). TTFT is reported only for streamed
+  calls; demo traces appear only with `COSTGUARD_DEMO=1` and are tagged synthetic.
+- **LLM client** (`costguard/llm.py`): OpenAI, Gemini, Groq, Ollama and any OpenAI-compatible
+  gateway, selected by environment variables. Anthropic models are reached through the gateway.
+  With no provider configured it uses the labelled offline simulator; a failed provider call falls
+  back to it visibly (`fallback_reason`), or raises when fallback is disabled.
+
+## Repository notes
+
+- `demo_rag.py`, `demo_eval.py`, `simulate_pr_bot.py`: runnable demos; every figure they print is
+  computed in the run.
+- `docs/`: the course write-ups (research paper, reports, slides). They describe the design and
+  the project's goals; where they differ from this README, the code and this README are current.
 
 ## License
 
-This project is licensed under the Apache 2.0 License.
+Apache License 2.0. See [LICENSE](LICENSE).

@@ -63,7 +63,7 @@
 - **Answer:**
   - **Yes, 100% reproducible:**
     1. Run `python demo_eval.py` to reproduce the entire quantitative comparison and gating decision in 2 seconds.
-    2. Run `python -m unittest discover -v` to verify all 30 unit and integration tests passing deterministically.
+    2. Run `python -m unittest discover -v` to verify all 64 unit and integration tests passing deterministically.
     3. All fixtures, pricing catalogs, and schemas are versioned JSON files in the repo.
 
 ### Criterion 7: Individual Understanding (Tough Viva Questions)
@@ -95,11 +95,17 @@ python demo_eval.py
 1. *"Here is our experimental setup: Baseline main branch vs Candidate pull request."*
 2. *"Our quantitative engine compares token counts and pricing: candidate cost rose by 25%, and latency rose by 20%."*
 3. *"The DevOps policy threshold was 20%, so the CI/CD gate immediately triggered FAILED (Exit Code 1), blocking the PR."*
-4. *"Our AI Investigator diagnosed the root cause: +500 prompt token bloat in the system prompt."*
+4. *"The engine lists the largest contributors: the support-question case and the example-ai/small model each rose 25% per request. For a model-led diagnosis, the bounded investigator runs over a saved comparison in the full stack (`POST /api/v1/investigations`)."*
+
+### Step 1b: Show the PR gate the CI runs
+```bash
+python simulate_pr_bot.py
+```
+*"This is exactly what our GitHub workflow does on every pull request: it measures the RAG workload at the base commit and at the PR head, then gates the pair on ECSO with the base commit's policy. Raising `top_k` from 2 to 6 fails the gate even though retrieval succeeds more often."*
 
 ### Step 2: Run the Automated Test Suite
 ```bash
 python -m unittest discover -v
 ```
 **Point to the screen and say:**
-*"All 30 unit and integration tests passed cleanly in under 0.1 seconds, verifying economic formulas, spend thresholds, and anti-hallucination guardrails."*
+*"All 64 unit and integration tests pass in well under a second, with no database or API keys, verifying the economic formulas, the evidence rules behind inconclusive verdicts, spend thresholds and the PR-gate path."*

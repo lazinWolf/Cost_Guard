@@ -10,7 +10,7 @@
 
 As enterprise software systems rapidly transition toward Large Language Model (LLM) agents and Retrieval-Augmented Generation (RAG) architectures, engineering teams face a critical operational blind spot: **silent economic regression**. Unlike traditional software where code modifications alter CPU, memory, or network utilization deterministically, minor prompt adjustments, context window expansions, or tool-calling loops can cause super-linear billing explosions and catastrophic drops in task completion efficiency without triggering conventional unit test failures.
 
-This paper introduces **CostGuard**, an enterprise-grade economic intelligence, distributed observability, and pre-deployment regression-testing framework for AI workloads. CostGuard pioneers **Outcome Economics**, shifting monitoring from raw cost-per-token to **Effective Cost per Successful Outcome (ECSO)**, mathematically penalizing degraded model reliability and quantifying wasted spend. Furthermore, CostGuard establishes an OpenTelemetry-native hierarchical tracing engine capturing streaming Time-To-First-Token (TTFT), token throughput, and visual span waterfalls, integrated directly into CI/CD regression gates and cloud-native automation (Kubernetes and Red Hat OpenShift). Empirical evaluation on real-world workloads demonstrates that CostGuard blocks critical context-bloat regressions (+134.3% cost explosion for marginal +3.5% retrieval quality) prior to production deployment while maintaining sub-15ms dashboard query latency through multi-tier caching and selective column projections.
+This paper introduces **CostGuard**, an enterprise-grade economic intelligence, distributed observability, and pre-deployment regression-testing framework for AI workloads. CostGuard pioneers **Outcome Economics**, shifting monitoring from raw cost-per-token to **Effective Cost per Successful Outcome (ECSO)**, mathematically penalizing degraded model reliability and quantifying wasted spend. Furthermore, CostGuard establishes an OpenTelemetry-native hierarchical tracing engine capturing streaming Time-To-First-Token (TTFT), token throughput, and visual span waterfalls, integrated directly into CI/CD regression gates and deployment manifests for Kubernetes and Red Hat OpenShift. In a reproducible case study on the repository's own RAG workload (offline simulator, illustrative prices), widening retrieval from k=2 to k=8 raised retrieval success from 83.3% to 100% yet increased ECSO by 181.7%, and the gate blocked the change with exit code 1.
 
 ---
 
@@ -28,7 +28,7 @@ The core contributions of this work are:
 - **Theoretical Formulation of Outcome Economics**: Defining Effective Cost per Successful Outcome (ECSO) and Wasted Capital metrics to align AI monitoring with genuine business utility.
 - **Distributed OpenTelemetry Telemetry for AI Workloads**: Designing a standard W3C-compliant hierarchical span model (`workflow` $\rightarrow$ `retrieval` $\rightarrow$ `llm` $\rightarrow$ `evaluation`) tracking TTFT and latency distributions.
 - **Autonomous Pre-Deployment Policy Enforcement**: A deterministic CI/CD gating engine that prevents Pull Requests from merging when economic policies are violated.
-- **Enterprise Cloud Automation & High-Performance Architecture**: Scalable deployment manifests for Kubernetes and Red Hat OpenShift, backed by an optimized multi-tier cache achieving <15ms dashboard query latency.
+- **Deployment Architecture**: Kubernetes and Red Hat OpenShift manifests (schema-validated, not yet deployed) and a short-lived query cache for the dashboard.
 
 ---
 
@@ -152,21 +152,30 @@ CostGuard provides deterministic policy enforcement integrated directly into aut
 ## 5. Experimental Results & Benchmarks
 
 ### 5.1 Case Study: RAG Context Window Inflation ($k=2 \rightarrow k=8$)
-In this experiment, a developer increased the retrieval parameter from $k=2$ chunks to $k=8$ chunks to marginally improve retrieval recall.
+A developer widens retrieval from $k=2$ to $k=8$ chunks to improve recall. CostGuard runs the same
+six-question suite at both settings, records each side as an execution artifact (a retrieval step
+and a model call per case, scored by a retrieval-hit evaluator) and gates the pair with the policy
+`max_ecso_increase_percent = 20`, `max_cost_increase_percent = 25`.
 
-| Metric | Baseline ($k=2$) | Candidate ($k=8$) | Delta (%) | Gate Impact |
+*Reproduce with `python demo_rag.py`. The model is CostGuard's offline simulator: token counts are
+exact for the text sent, prices are illustrative (\$0.15 / \$0.60 per million input / output
+tokens), and figures shift when the indexed documents change. Latency is omitted because the
+simulator's latency is not meaningful.*
+
+| Metric | Baseline ($k=2$) | Candidate ($k=8$) | Delta | Gate impact |
 | :--- | :---: | :---: | :---: | :---: |
-| **Input Context Tokens** | 600 tokens | 2,400 tokens | **+300.0%** | Context Bloat Warning |
-| **Cost per Request** | \$0.02100 | \$0.04920 | **+134.3%** | Policy Breach (>25%) |
-| **P95 Latency** | 450.0 ms | 1,150.0 ms | **+155.6%** | User Latency Regression |
-| **Retrieval Quality Score** | 0.85 | 0.88 | **+3.5%** | Marginal Gain |
-| **ECSO (\$/Success)** | \$0.02100 | \$0.04920 | **+134.3%** | **Unit Economics Failure** |
-| **Monthly Spend (250k req)** | \$5,250.00 | \$12,300.00 | **+\$7,050.00/mo** | **Budget Depletion** |
+| **Mean input tokens** | 409 | 1,584 | **+287.5%** | Context growth |
+| **Cost per request** | \$0.0000747 | \$0.0002526 | **+238.1%** | Breach (> 25%) |
+| **Retrieval success rate** | 83.3% | 100.0% | **+16.7 pts** | Quality gain |
+| **ECSO (\$/success)** | \$0.0000896 | \$0.0002526 | **+181.7%** | **Breach (> 20%)** |
+| **Monthly spend (250k requests)** | \$18.68 | \$63.14 | **+\$44.46/mo** | — |
 
-**Outcome**: CostGuard's policy engine detected the disproportionate cost-to-quality ratio ($+134.3\%$ cost for only $+3.5\%$ quality) and blocked the Pull Request with exit code 1.
+**Outcome**: the candidate is better, since every question now retrieves its source document, but
+each success costs 2.8× as much. Cost per request alone would flag the change; ECSO shows that
+the quality gain does not pay for itself, and the gate returns `fail` (exit code 1).
 
 ### 5.2 Dashboard Query Latency Optimization Benchmark
-A critical challenge in observability platforms is slow query response times when retrieving execution history and trace hierarchies. CostGuard was profiled across 50 consecutive requests before and after multi-tier caching and selective column projection (`load_only`):
+A critical challenge in observability platforms is slow query response times when retrieving execution history and trace hierarchies. CostGuard was profiled across 50 consecutive requests before and after multi-tier caching and selective column projection (`load_only`). *These figures were reported by the authors from a manual run; the repository has no script that reproduces them.*
 
 | Operation | Before Optimization | After Optimization | Speedup Factor |
 | :--- | :---: | :---: | :---: |
@@ -178,15 +187,14 @@ A critical challenge in observability platforms is slow query response times whe
 
 ## 6. Cloud-Native Automation: Kubernetes & Red Hat OpenShift
 
-CostGuard provides automated production manifests:
-1. **Kubernetes Architecture**:
-   - `Deployment` with replica scaling, liveness and readiness probes (`/health`).
-   - `HorizontalPodAutoscaler` (HPA) targeting 70% CPU and 80% Memory utilization.
-   - Containerized OpenTelemetry Collector sidecar with OTLP receivers (gRPC 4317, HTTP 4318) and Prometheus metric exporting.
-2. **Red Hat OpenShift GitOps Automation**:
-   - Native `BuildConfig` with automated Source-to-Image (S2I) / Docker build triggers from git.
-   - OpenShift `Route` configuration with Edge TLS termination and automatic SSL/TLS certificate management.
-   - Automated deployment script (`openshift/deploy.sh`) enabling one-command provisioning on any OpenShift cluster.
+CostGuard provides deployment manifests. *They are validated against the Kubernetes schemas in CI but have not been deployed to a live cluster; Docker Compose is the tested deployment.*
+1. **Kubernetes**:
+   - API `Deployment` (an init container runs the database migrations; liveness on `/health`, readiness on `/api/v1/ready`), a job-runner `Deployment`, Postgres with a persistent volume, and credentials in a `Secret`.
+   - OpenTelemetry Collector with OTLP receivers (gRPC 4317, HTTP 4318) and a Prometheus exporter, which receives the application's OTLP/HTTP traces.
+2. **Red Hat OpenShift**:
+   - `ImageStream` and Docker-strategy `BuildConfig` building from the repository.
+   - `Route` with edge TLS termination.
+   - `openshift/deploy.sh`: builds the image, applies the manifests, waits for rollouts and checks readiness, failing on any error.
 
 ---
 
@@ -198,9 +206,9 @@ CostGuard provides automated production manifests:
 | **Pre-Deployment CI/CD Gates** | **Yes (Native CLI/Exit 1)** | No | Limited | No | No |
 | **Wasted Spend Quantification** | **Yes** | No | No | No | No |
 | **OpenTelemetry W3C Standards** | **Full (Native)** | Partial | Proprietary | Proprietary | Yes |
-| **Offline Simulator / No-Key Dev**| **Yes (`IntelligentSimulator`)** | No | No | No | No |
+| **Offline Simulator / No-Key Dev**| **Yes (labelled offline simulator)** | No | No | No | No |
 | **OpenShift & K8s Manifests** | **Yes (Native)** | Helm only | SaaS only | SaaS only | Helm only |
-| **Dedicated Android App** | **Yes** | No | No | No | No |
+| **Dedicated Android App** | **Yes (prototype)** | No | No | No | No |
 
 ---
 

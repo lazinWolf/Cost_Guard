@@ -48,4 +48,4 @@ CostGuard provides an end-to-end AI DevOps layer that:
 | :--- | :--- | :--- |
 | **Lead Developer & AI Architect** | Core engine design, economic formulas, and CI/CD CLI gating | • `costguard/economics.py`<br>• `costguard/__main__.py` (gate CLI)<br>• CI/CD pipeline integration |
 | **AI DevOps & Agent Engineer** | Autonomous LLM Investigator agent, ReAct tool design, and guardrails | • `costguard/investigation.py`<br>• Tool definitions (`inspect_comparison`, `inspect_case`)<br>• Spend cap enforcement |
-| **Infrastructure & Test Engineer** | Docker orchestration, database schema, test harnesses, and documentation | • `compose.yaml`, `Dockerfile`<br>• Unit test suite (30 test cases)<br>• Progress report & demo script |
+| **Infrastructure & Test Engineer** | Docker orchestration, database schema, test harnesses, and documentation | • `compose.yaml`, `Dockerfile`<br>• Unit test suite (64 tests)<br>• Progress report & demo script |
