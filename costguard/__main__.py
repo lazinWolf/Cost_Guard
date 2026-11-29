@@ -85,6 +85,8 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    from .config import load_env
+    load_env()
     args = parser().parse_args(argv)
     try:
         if args.command == "import":

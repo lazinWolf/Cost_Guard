@@ -137,4 +137,6 @@ def reprice_saved_run(artifact_id: str, pricing: PricingCatalog, monthly_request
 
 
 if __name__ == "__main__":
+    from .config import load_env
+    load_env()
     mcp.run()

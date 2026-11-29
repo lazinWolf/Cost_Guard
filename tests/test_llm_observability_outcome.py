@@ -85,7 +85,7 @@ class LLMWorkingTests(unittest.TestCase):
         self.assertEqual((resp.prompt_tokens, resp.completion_tokens), (1000, 500))
         self.assertAlmostEqual(resp.cost_usd, 0.02)  # 1000*$10/M + 500*$20/M
 
-        failing = httpx.MockTransport(lambda request: httpx.Response(503))
+        failing = httpx.MockTransport(lambda request: httpx.Response(500))
         client._call_openai_compatible = lambda *a, **k: original(*a, **{**k, "transport": failing})
         with patch.dict("os.environ", {"OPENAI_API_KEY": "test"}):
             fallback = client.chat_completion([{"role": "user", "content": "x"}], provider="openai", model="m")
@@ -94,7 +94,7 @@ class LLMWorkingTests(unittest.TestCase):
                                        allow_simulator_fallback=False)
         self.assertTrue(fallback.simulated)
         self.assertEqual(fallback.requested_provider, "openai")
-        self.assertIn("503", fallback.fallback_reason)
+        self.assertIn("500", fallback.fallback_reason)
 
     def test_streaming_measures_ttft_and_reads_final_usage(self):
         body = "\n".join([

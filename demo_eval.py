@@ -17,6 +17,8 @@ from costguard.models import ComparisonRequest
 from costguard.observability import tracer
 
 def main():
+    from costguard.config import load_env
+    load_env()
     print("=" * 72)
     print("  CostGuard: Pre-Deployment Economic Regression Testing for AI DevOps")
     print("  Subject: AI DevOps (CSE 4011) - Mid-Sem Project Evaluation")

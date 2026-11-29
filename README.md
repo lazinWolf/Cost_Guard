@@ -140,10 +140,22 @@ PR comment (skipped for fork PRs). Both `fail` and `inconclusive` fail the check
   `/observability`, percentiles, and OTLP/JSON export (`/api/v1/observability/otel`, or pushed
   automatically when `OTEL_EXPORTER_OTLP_ENDPOINT` is set). TTFT is reported only for streamed
   calls; demo traces appear only with `COSTGUARD_DEMO=1` and are tagged synthetic.
-- **LLM client** (`costguard/llm.py`): OpenAI, Gemini, Groq, Ollama and any OpenAI-compatible
-  gateway, selected by environment variables. Anthropic models are reached through the gateway.
-  With no provider configured it uses the labelled offline simulator; a failed provider call falls
-  back to it visibly (`fallback_reason`), or raises when fallback is disabled.
+- **LLM client** (`costguard/llm.py`): OpenAI, Gemini (`GEMINI_API_KEY` or `GOOGLE_API_KEY`),
+  Groq, OpenRouter, Ollama (`OLLAMA_BASE_URL`) and any OpenAI-compatible gateway. Anthropic models
+  are reached through the gateway or OpenRouter. Keys are read from `.env` by the CLI, app and
+  demos. Reasoning models' hidden reasoning is kept apart from the answer, and answers cut off by
+  `max_tokens` are flagged, so an empty reply is never scored as a success. Free tiers are paced per
+  provider (`COSTGUARD_MIN_INTERVAL_<PROVIDER>`), and 429s are retried using `Retry-After`. With no
+  provider named, the labelled offline simulator is used, so tests, CI and demos never spend
+  quota by accident.
+
+  ```bash
+  python demo_rag.py --provider ollama --model qwen3.5:4b-q4_K_M --pricing examples/pricing_live.json --timeout 300
+  python demo_rag.py --provider groq --pricing examples/pricing_live.json --max-tokens 1024
+  ```
+  Real models are scored by `answer-keywords:v1` (the answer must state the expected facts); the
+  simulator by `retrieval-hit:v1`. Set `"provider"`, `"model"` and `"evaluator"` in
+  `costguard.workload.json` to gate a real model with `costguard measure`.
 
 ## Repository notes
 

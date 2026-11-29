@@ -174,6 +174,21 @@ simulator's latency is not meaningful.*
 each success costs 2.8× as much. Cost per request alone would flag the change; ECSO shows that
 the quality gain does not pay for itself, and the gate returns `fail` (exit code 1).
 
+**Real models.** The same experiment with real models, scoring each answer by whether it states
+the facts the indexed documents support (`answer-keywords:v1`; success when at least 70% of the
+expected facts appear). Run on 2026-11-30, one run per side, six cases, illustrative per-token
+prices (`examples/pricing_live.json`; local and free-tier calls cost nothing in practice).
+
+| Model | Mean input tokens ($k=2 \rightarrow 8$) | Cost / request | Success rate | ECSO change | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| DeepHermes-3 Llama-3 8B (local, Ollama) | 469 → 2,206 | +185.0% | 66.7% → 83.3% | **+128.0%** | fail |
+| gpt-oss-20b (Groq, reasoning model) | 527 → 2,281 | +109.7% | 66.7% → 83.3% | **+67.8%** | fail |
+
+With real models the extra context does improve answers, yet on both models each success costs
+more than the 20% the policy allows. Six cases and one run per side cannot separate a real quality
+change from run-to-run variation; repeated runs with an uncertainty-aware verdict are future work.
+Reproduce with `python demo_rag.py --provider ollama --model <model> --pricing examples/pricing_live.json`.
+
 ### 5.2 Dashboard Query Latency Optimization Benchmark
 A critical challenge in observability platforms is slow query response times when retrieving execution history and trace hierarchies. CostGuard was profiled across 50 consecutive requests before and after multi-tier caching and selective column projection (`load_only`). *These figures were reported by the authors from a manual run; the repository has no script that reproduces them.*
 

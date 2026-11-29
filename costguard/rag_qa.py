@@ -121,16 +121,40 @@ class CostGuardRAGBot:
             }
 
 
-# A small evaluation suite: each question names the document that should be retrieved.
+# The evaluation suite: (case id, question, document that should be retrieved, facts a correct
+# answer mentions). Each fact is a tuple of accepted spellings, matched case-insensitively.
 RAG_SUITE = [
-    ("gate-verdict", "How does the comparison decide pass, fail or inconclusive?", "economics.py"),
-    ("missing-usage", "What happens when calls have missing or estimated token usage?", "economics.py"),
-    ("investigator-tools", "Which tools can the economic investigator call?", "investigation.py"),
-    ("investigator-budget", "How is the investigator's model call budget and spend limited?", "investigation.py"),
-    ("ecso-definition", "What is the effective cost per successful outcome?", "README.md"),
-    ("product-questions", "What questions should the product answer about workloads?", "VISION.md"),
+    ("gate-verdict", "How does the comparison decide pass, fail or inconclusive?", "economics.py",
+     [("pass",), ("fail",), ("inconclusive",)]),
+    ("missing-usage", "What happens when calls have missing or estimated token usage?", "economics.py",
+     [("inconclusive",), ("missing", "estimated"), ("usage", "token")]),
+    ("investigator-tools", "Which tools can the economic investigator call?", "investigation.py",
+     [("inspect_comparison", "inspect comparison"), ("inspect_case", "inspect case"),
+      ("propose_experiment", "propose"), ("finish_investigation", "finish")]),
+    ("investigator-budget", "How is the investigator's model call budget and spend limited?", "investigation.py",
+     [("call",), ("spend", "usd", "$", "cost"), ("stop", "limit", "max")]),
+    ("ecso-definition", "What is the effective cost per successful outcome?", "README.md",
+     [("success",), ("spend", "cost"), ("divid", "per ", "/")]),
+    ("product-questions", "What questions should the product answer about workloads?", "VISION.md",
+     [("cost", "money", "expensive"), ("baseline", "candidate", "changed"), ("polic",),
+      ("inconclusive", "evidence", "latency", "quality")]),
 ]
-RAG_EVALUATOR = "retrieval-hit:v1"
+EVALUATORS = {
+    # Did retrieval surface the source document? Independent of the model (works offline).
+    "retrieval-hit": "retrieval-hit:v1",
+    # Does the model's answer state the expected facts? Fraction of facts present.
+    "answer-keywords": "answer-keywords:v1",
+}
+RAG_EVALUATOR = EVALUATORS["retrieval-hit"]
+
+
+def score_case(evaluator: str, result: Dict[str, Any], expected_source: str, facts) -> Decimal:
+    if evaluator == "retrieval-hit":
+        return Decimal(1 if expected_source in result["sources"] else 0)
+    answer = result["answer"].lower()
+    hits = sum(1 for spellings in facts if any(s in answer for s in spellings))
+    return (Decimal(hits) / Decimal(len(facts))).quantize(Decimal("0.0001"))
+
 
 # Illustrative prices for the offline simulator (it has no real price list).
 RAG_PRICING = PricingCatalog(
@@ -144,21 +168,33 @@ RAG_POLICY = ComparisonPolicy(max_ecso_increase_percent=Decimal("20"), max_cost_
 
 def measure_rag(top_k: int, *, name: str, bot: CostGuardRAGBot | None = None,
                 pricing: PricingCatalog = RAG_PRICING, system_prompt: str = DEFAULT_SYSTEM_PROMPT,
-                **llm_options) -> ExecutionArtifact:
-    """Run the RAG suite at one retrieval depth and record it as an ExecutionArtifact."""
+                evaluator: str | None = None, provider: str = "simulator", **llm_options) -> ExecutionArtifact:
+    """Run the RAG suite at one retrieval depth and record it as an ExecutionArtifact.
+
+    The provider is explicit (default: the offline simulator), so keys in the environment never
+    turn a demo or a CI measurement into paid or rate-limited calls by accident. The evaluator
+    defaults to retrieval-hit for the simulator (its answers carry no content) and to
+    answer-keywords for real models.
+    """
+    evaluator = evaluator or ("retrieval-hit" if provider == "simulator" else "answer-keywords")
+    if evaluator not in EVALUATORS:
+        raise ValueError(f"unknown evaluator {evaluator!r}; choose one of {sorted(EVALUATORS)}")
     bot = bot or CostGuardRAGBot()
     recorder = ArtifactRecorder(suite_id="rag-codebase-qa", name=name, pricing=pricing,
                                 configuration={"top_k": str(top_k), "retriever": "jaccard",
-                                               "system_prompt": system_prompt})
-    for case_id, question, expected_source in RAG_SUITE:
+                                               "system_prompt": system_prompt, "provider": provider,
+                                               "model": str(llm_options.get("model") or "default"),
+                                               "evaluator": EVALUATORS[evaluator]})
+    for case_id, question, expected_source, facts in RAG_SUITE:
         with recorder.case(case_id) as case:
-            result = bot.ask(question, top_k=top_k, recorder=case, system_prompt=system_prompt, **llm_options)
-            case.score(Decimal(1 if expected_source in result["sources"] else 0), RAG_EVALUATOR)
+            result = bot.ask(question, top_k=top_k, recorder=case, system_prompt=system_prompt,
+                             provider=provider, **llm_options)
+            case.score(score_case(evaluator, result, expected_source, facts), EVALUATORS[evaluator])
     return recorder.artifact()
 
 
 # The checked-in workload configuration that CI measures on both sides of a pull request.
-WORKLOAD_FIELDS = {"top_k", "system_prompt", "provider", "model", "max_tokens", "temperature"}
+WORKLOAD_FIELDS = {"top_k", "system_prompt", "provider", "model", "max_tokens", "temperature", "evaluator"}
 
 
 def measure_workload(config: Dict[str, Any], *, name: str,
@@ -166,7 +202,8 @@ def measure_workload(config: Dict[str, Any], *, name: str,
     unknown = set(config) - WORKLOAD_FIELDS
     if unknown:
         raise ValueError(f"unknown workload fields: {sorted(unknown)}")
-    options = {key: config[key] for key in ("provider", "model", "max_tokens", "temperature") if key in config}
+    options = {key: config[key] for key in ("provider", "model", "max_tokens", "temperature", "evaluator")
+               if key in config}
     return measure_rag(int(config.get("top_k", 2)), name=name, pricing=pricing,
                        system_prompt=config.get("system_prompt", DEFAULT_SYSTEM_PROMPT),
                        allow_simulator_fallback=False, **options)

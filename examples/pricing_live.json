@@ -1,0 +1,11 @@
+{
+  "version": "illustrative-live-2026-11",
+  "source": "illustrative: free-tier and local models priced at small hosted-model rates so ECSO is comparable; not provider list prices",
+  "entries": [
+    {"provider": "ollama", "model": "hf.co/QuantFactory/DeepHermes-3-Llama-3-8B-Preview-GGUF:Q4_K_M", "input_per_million_usd": 0.15, "output_per_million_usd": 0.60},
+    {"provider": "ollama", "model": "qwen3.5:4b-q4_K_M", "input_per_million_usd": 0.10, "output_per_million_usd": 0.40},
+    {"provider": "groq", "model": "openai/gpt-oss-20b", "input_per_million_usd": 0.10, "output_per_million_usd": 0.50},
+    {"provider": "gemini", "model": "gemini-3.5-flash-lite", "input_per_million_usd": 0.10, "output_per_million_usd": 0.40},
+    {"provider": "openrouter", "model": "nvidia/nemotron-3.5-lightning:free", "input_per_million_usd": 0.10, "output_per_million_usd": 0.40}
+  ]
+}

@@ -6,6 +6,9 @@ from costguard import ComparisonReport, ComparisonRequest, compare_workloads
 from costguard.api import router
 from costguard.observability import extract_w3c_trace_context, inject_w3c_trace_context, tracer
 from costguard.web import router as web_router
+from costguard.config import load_env
+
+load_env()
 
 app = FastAPI(
     title="CostGuard API",
