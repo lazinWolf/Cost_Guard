@@ -23,6 +23,14 @@ def _write(path: str | None, content: str):
         print(content)
 
 
+def _evidence_notes(*artifacts) -> list[str]:
+    if any(call.provider == "simulator" for artifact in artifacts
+           for case in artifact.cases for call in case.calls):
+        return ["Measured with CostGuard's offline simulator: token counts are exact for the "
+                "text sent, prices are illustrative, no hosted model was called."]
+    return []
+
+
 def _markdown(report, notes: list[str] | None = None) -> str:
     lines = [f"# CostGuard comparison: {report.status}", ""]
     if notes:
@@ -32,6 +40,10 @@ def _markdown(report, notes: list[str] | None = None) -> str:
         lines += [f"Cost/request: ${cost.baseline} → ${cost.candidate} ({cost.delta_percent}%)",
                   f"Mean latency: {report.economic.mean_latency_ms.baseline} → {report.economic.mean_latency_ms.candidate} ms",
                   f"Quality pairs: {report.economic.quality_cases_compared}"]
+        monthly = report.economic.monthly_projection
+        if monthly:
+            lines.append(f"Monthly cost at {monthly.requests:,} requests: ${monthly.cost_usd.baseline} → "
+                         f"${monthly.cost_usd.candidate}")
     out = report.outcome_economics
     if out:
         def ecso(value):
@@ -46,7 +58,7 @@ def _markdown(report, notes: list[str] | None = None) -> str:
         lines += ["Largest observed increases:"] + [f"- {item}" for item in report.contributors]
     if report.reasons or report.policy.violations or report.policy.unknowns:
         lines += ["", "Evidence and policy:"] + [f"- {item}" for item in
-            report.reasons + report.policy.violations + report.policy.unknowns]
+            dict.fromkeys(report.reasons + report.policy.violations + report.policy.unknowns)]
     return "\n".join(lines) + "\n"
 
 
@@ -58,6 +70,7 @@ def parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="Queue an experiment")
     run.add_argument("spec")
     run.add_argument("--wait", action="store_true")
+    run.add_argument("--timeout", type=float, default=900, help="seconds to wait with --wait (default 900)")
     baseline = sub.add_parser("baseline", help="Promote an existing artifact")
     baseline.add_argument("suite_id")
     baseline.add_argument("artifact_id")
@@ -98,11 +111,20 @@ def main(argv=None) -> int:
             job_id = db.create_job(spec)
             print(json.dumps({"job_id": job_id}), flush=True)
             if args.wait:
+                started, hinted = time.monotonic(), False
                 while True:
                     job = db.get_job(job_id)
                     if job["state"] not in {"queued", "running"}:
                         print(json.dumps(job), flush=True)
                         return 0 if job["state"] == "completed" else 2
+                    waited = time.monotonic() - started
+                    if job["state"] == "queued" and waited > 30 and not hinted:
+                        print("CostGuard: job still queued after 30s; is a runner up? "
+                              "(python -m costguard.runner)", file=sys.stderr, flush=True)
+                        hinted = True
+                    if waited > args.timeout:
+                        raise TimeoutError(f"job {job_id} still {job['state']} after {args.timeout:g}s; "
+                                           "it stays queued and can be checked later")
                     time.sleep(1)
         elif args.command == "baseline":
             db.set_baseline(args.suite_id, args.artifact_id)
@@ -115,15 +137,11 @@ def main(argv=None) -> int:
             if not policy.has_limits():
                 raise ValueError("gate requires at least one policy threshold")
             report = compare_artifacts(left, right, pricing, policy, args.monthly_requests)
+            print(f"CostGuard gate: {report.status}", file=sys.stderr)
             payload = report.model_dump_json(indent=2)
             _write(args.json_output, payload)
             if args.markdown_output:
-                notes = []
-                if any(call.provider == "simulator" for artifact in (left, right)
-                       for case in artifact.cases for call in case.calls):
-                    notes.append("Measured with CostGuard's offline simulator: token counts are exact for the "
-                                 "text sent, prices are illustrative, no hosted model was called.")
-                _write(args.markdown_output, _markdown(report, notes))
+                _write(args.markdown_output, _markdown(report, _evidence_notes(left, right)))
             return 0 if report.status == "pass" else 1 if report.status == "fail" else 2
         elif args.command == "measure":
             from .rag_qa import RAG_PRICING, measure_workload
@@ -142,6 +160,8 @@ def main(argv=None) -> int:
                 pricing=PricingCatalog.model_validate(_read(args.pricing)),
                 monthly_requests=args.monthly_requests))
             print(json.dumps(result, default=lambda value: value.model_dump(mode="json")))
+            if result["status"] == "inconclusive":
+                return 2
     except Exception as exc:
         print(f"CostGuard: {exc}", file=sys.stderr)
         return 2

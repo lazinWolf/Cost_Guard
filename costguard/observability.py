@@ -95,8 +95,8 @@ class Trace:
             self.status = status
 
     def to_dict(self) -> Dict[str, Any]:
-        total_prompt_tokens = sum(s.attributes.get("prompt_tokens", 0) for s in self.spans)
-        total_completion_tokens = sum(s.attributes.get("completion_tokens", 0) for s in self.spans)
+        total_prompt_tokens = sum(s.attributes.get("prompt_tokens") or 0 for s in self.spans)
+        total_completion_tokens = sum(s.attributes.get("completion_tokens") or 0 for s in self.spans)
         total_cost_usd = sum(float(s.attributes.get("cost_usd") or 0.0) for s in self.spans)
 
         return {
@@ -305,10 +305,14 @@ class ObservabilityTracer:
                     and not isinstance(s.attributes.get(name), bool)
                 ]
 
-            ttft_values = numeric("ttft_ms", llm_spans)
+            # Simulated calls take microseconds, so they would swamp TTFT and throughput: those
+            # KPIs describe real model calls only. Token totals include everything.
+            real_llm = [s for s in llm_spans if not s.attributes.get("simulated")]
+            ttft_values = numeric("ttft_ms", real_llm)
             prompt_toks = int(sum(numeric("prompt_tokens")))
             comp_toks = int(sum(numeric("completion_tokens")))
-            gen_seconds = sum(s.latency_ms / 1000.0 for s in llm_spans if s.latency_ms > 0)
+            real_comp_toks = int(sum(numeric("completion_tokens", real_llm)))
+            gen_seconds = sum(s.latency_ms / 1000.0 for s in real_llm if s.latency_ms > 0)
             spans_by_kind: Dict[str, int] = {}
             for s in all_spans:
                 spans_by_kind[s.kind] = spans_by_kind.get(s.kind, 0) + 1
@@ -326,7 +330,7 @@ class ObservabilityTracer:
                 "total_prompt_tokens": prompt_toks,
                 "total_completion_tokens": comp_toks,
                 "total_tokens": prompt_toks + comp_toks,
-                "tokens_per_second": round(comp_toks / gen_seconds, 1) if gen_seconds > 0 else None,
+                "tokens_per_second": round(real_comp_toks / gen_seconds, 1) if gen_seconds > 0 else None,
                 "error_rate_percent": (
                     round(sum(1 for t in traces if t.status == "error") / len(traces) * 100.0, 2)
                     if traces else None

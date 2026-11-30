@@ -7,6 +7,7 @@ No tool starts model calls or jobs; comparisons are computed, not persisted.
 import functools
 import json
 
+from fastapi import HTTPException
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -27,6 +28,8 @@ def _needs_db(tool):
             return tool(*args, **kwargs)
         except ValueError as exc:  # not found / invalid input: tell the agent what to fix
             raise ToolError(str(exc)) from exc
+        except HTTPException as exc:  # tools that reuse API handlers
+            raise ToolError(f"{exc.detail} (use list_runs or list_reports for valid ids)") from exc
     return wrapper
 
 
@@ -109,12 +112,12 @@ def check_gate(baseline_id: str, candidate_id: str, pricing: PricingCatalog, pol
     """
     if not policy.has_limits():
         raise ValueError("policy needs at least one limit, e.g. max_ecso_increase_percent")
-    from .__main__ import _markdown
+    from .__main__ import _evidence_notes, _markdown
     left, right = _artifacts(baseline_id, candidate_id)
     report = compare_artifacts(left, right, pricing, policy, monthly_requests)
     return {"status": report.status, "exit_code": EXIT_CODES.get(report.status, 2),
             "violations": report.policy.violations, "unknowns": report.policy.unknowns,
-            "reasons": report.reasons, "markdown": _markdown(report)}
+            "reasons": report.reasons, "markdown": _markdown(report, _evidence_notes(left, right))}
 
 
 @mcp.tool()
@@ -124,7 +127,12 @@ def inspect_hotspots(report_id: str) -> list[str]:
     saved = db.get_comparison(report_id)
     if saved is None:
         raise ValueError("report not found")
-    return saved["report"].get("contributors", [])
+    contributors = saved["report"].get("contributors", [])
+    if not contributors:
+        status = saved["report"].get("status")
+        return [f"No cost increases to attribute (comparison status: {status}); "
+                "an inconclusive comparison has no cost breakdown."]
+    return contributors
 
 
 @mcp.tool()

@@ -37,9 +37,25 @@ class OfflineSurfaceTests(unittest.TestCase):
         self.assertEqual(ok.status_code, 200)
         self.assertTrue(ok.json()["simulated"])
         self.assertEqual(self.client.post("/api/v1/llm/chat", json={"messages": []}).status_code, 422)
-        bad = self.client.post("/api/v1/llm/chat", json={"messages": [{"role": "user", "content": "hi"}],
-                                                          "provider": "anthropic"})
-        self.assertEqual(bad.status_code, 502)
+        for bad in ({"provider": "anthropic"}, {"messages": [{"role": "robot", "content": "hi"}]}):
+            body = {"messages": [{"role": "user", "content": "hi"}], **bad}
+            self.assertEqual(self.client.post("/api/v1/llm/chat", json=body).status_code, 422, bad)
+        self.assertEqual(self.client.get("/api/v1/observability/traces?limit=0").status_code, 422)
+
+    def test_llm_chat_without_provider_never_uses_a_cloud_key(self):
+        with patch.dict("os.environ", {"GROQ_API_KEY": "unused", "GEMINI_API_KEY": "unused"}), \
+                patch("httpx.Client.post", side_effect=AssertionError("network call")):
+            response = self.client.post("/api/v1/llm/chat", json={"messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["provider"], "simulator")
+
+    def test_observability_page_renders_with_no_traces(self):
+        from costguard.observability import ObservabilityTracer
+        with patch("costguard.web.tracer", ObservabilityTracer(max_traces=10, seed_demo=False)):
+            response = self.client.get("/observability")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("None", response.text)
+        self.assertIn("No traces yet", response.text)
 
 
 if __name__ == "__main__":

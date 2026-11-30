@@ -6,7 +6,9 @@ from decimal import Decimal
 from pathlib import Path
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import Field
 
 from . import db
@@ -14,7 +16,9 @@ from .analysis import _compare, _mean
 from .economics import case_cost, compare_artifacts
 from .execution import ExecutionArtifact, ExperimentSpec
 from .investigation import AnalystSettings, InvestigationInput
-from .llm import LLMError, default_llm_client
+from .llm import DEFAULT_MODELS, SIMULATOR, LLMError, default_llm_client
+
+KNOWN_PROVIDERS = frozenset(DEFAULT_MODELS)
 from .models import ComparisonPolicy, PricingCatalog, Schema
 from .observability import tracer
 
@@ -262,14 +266,21 @@ def scenario(data: ScenarioInput):
     saved = db.get_artifact(data.artifact_id)
     if saved is None:
         raise HTTPException(404, "artifact not found")
-    if (any(case.status != "ok" for case in saved.cases)
-            or any(call.usage_source in {"missing", "estimated"}
-                   for case in saved.cases for call in case.calls)):
-        return {"status": "inconclusive", "reason": "failed cases or unobserved usage"}
+    failed = sum(case.status != "ok" for case in saved.cases)
+    unobserved = sum(call.usage_source in {"missing", "estimated"} for case in saved.cases for call in case.calls)
+    if failed or unobserved:
+        return {"status": "inconclusive",
+                "reason": f"{failed} failed cases and {unobserved} calls with missing or estimated usage"}
+    for label, catalog in (("saved run's", saved.pricing), ("scenario", data.pricing)):
+        unpriced = sorted({f"{call.provider}/{call.model}" for case in saved.cases for call in case.calls
+                           if (call.provider, call.model) not in catalog.as_map()})
+        if unpriced:
+            return {"status": "inconclusive",
+                    "reason": f"the {label} pricing has no price for {', '.join(unpriced)}"}
     original = [case_cost(case, saved.pricing) for case in saved.cases]
     hypothetical = [case_cost(case, data.pricing) for case in saved.cases]
     if any(cost is None for cost in original + hypothetical):
-        return {"status": "inconclusive", "reason": "missing usage or pricing"}
+        return {"status": "inconclusive", "reason": "some calls have no token counts"}
     metric = _compare(_mean(original), _mean(hypothetical), Decimal("0.00000001"))
     monthly = _compare(_mean(original) * data.monthly_requests,
                        _mean(hypothetical) * data.monthly_requests,
@@ -279,10 +290,17 @@ def scenario(data: ScenarioInput):
             "assumption": "Observed usage and execution behavior remain unchanged; quality and latency are not predicted."}
 
 
+class ChatMessage(Schema):
+    role: Literal["system", "user", "assistant"]
+    content: str
+
+
 class ChatInput(Schema):
-    messages: list[dict[str, str]] = Field(min_length=1, max_length=50)
+    messages: list[ChatMessage] = Field(min_length=1, max_length=50)
     model: str | None = Field(default=None, max_length=200)
-    provider: str | None = Field(default=None, max_length=50)
+    # Explicit, never inferred from which API keys happen to be set: a request without a
+    # provider must not spend a cloud quota.
+    provider: Literal[tuple(sorted(KNOWN_PROVIDERS))] = SIMULATOR
     temperature: float = Field(default=0.2, ge=0, le=2)
     max_tokens: int = Field(default=1024, ge=1, le=4096)
     stream: bool = False
@@ -291,13 +309,13 @@ class ChatInput(Schema):
 @router.post("/llm/chat")
 def llm_chat(data: ChatInput):
     """Traced chat completion. Simulated responses are labelled; provider errors return 502."""
-    if sum(len(m.get("content", "")) for m in data.messages) > 100_000:
+    if sum(len(m.content) for m in data.messages) > 100_000:
         raise HTTPException(413, "messages are too large")
     try:
         res = default_llm_client.chat_completion(
-            messages=data.messages, model=data.model, provider=data.provider,
+            messages=[m.model_dump() for m in data.messages], model=data.model, provider=data.provider,
             temperature=data.temperature, max_tokens=data.max_tokens, stream=data.stream,
-            allow_simulator_fallback=False if data.provider not in (None, "simulator") else None,
+            allow_simulator_fallback=data.provider == SIMULATOR,
         )
     except LLMError as exc:
         raise HTTPException(502, str(exc)) from exc
@@ -305,7 +323,7 @@ def llm_chat(data: ChatInput):
 
 
 @router.get("/observability/traces")
-def get_traces(limit: int = 50, status: str | None = None):
+def get_traces(limit: int = Query(50, ge=1, le=1000), status: str | None = None):
     return {"traces": tracer.list_traces(limit=limit, status=status)}
 
 
