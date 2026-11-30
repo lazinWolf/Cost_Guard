@@ -9,6 +9,7 @@ import contextvars
 import hashlib
 import math
 import os
+import socket
 import queue
 import threading
 import time
@@ -125,7 +126,7 @@ class Trace:
             "total_prompt_tokens": total_prompt_tokens,
             "total_completion_tokens": total_completion_tokens,
             "total_tokens": total_prompt_tokens + total_completion_tokens,
-            "total_cost_usd": round(total_cost_usd, 6),
+            "total_cost_usd": round(total_cost_usd, 8),
             "spans": [s.to_dict(self.start_time) for s in self.spans],
             "metadata": self.metadata,
         }
@@ -255,6 +256,10 @@ def _otel_attribute(key: str, value: Any) -> Dict[str, Any]:
     return {"key": key, "value": typed}
 
 
+# Set by each entry point ("web" in main.py, "runner" in costguard.runner) and sent with every span.
+PROCESS = {"name": "web"}
+
+
 class ObservabilityTracer:
     """Central Telemetry and Tracing Collector."""
 
@@ -332,62 +337,13 @@ class ObservabilityTracer:
 
     def get_metrics(self) -> Dict[str, Any]:
         with self._lock:
-            if self._cached_metrics is not None:
-                return {**self._cached_metrics, "otlp_export": dict(self.export_stats)}
+            if self._cached_metrics is None:
+                self._cached_metrics = metrics_for(self._traces)
+            return {**self._cached_metrics, "otlp_export": dict(self.export_stats)}
 
-            traces = self._traces
-            all_spans = [s for t in traces for s in t.spans]
-            latencies = sorted(t.latency_ms for t in traces)
-            llm_spans = [s for s in all_spans if s.kind == "llm"]
-
-            def numeric(name: str, spans=all_spans) -> List[float]:
-                return [
-                    s.attributes[name] for s in spans
-                    if isinstance(s.attributes.get(name), (int, float))
-                    and not isinstance(s.attributes.get(name), bool)
-                ]
-
-            # Simulated calls take microseconds, so they would swamp TTFT and throughput: those
-            # KPIs describe real model calls only. Token totals include everything.
-            real_llm = [s for s in llm_spans if not s.attributes.get("simulated")]
-            ttft_values = numeric("ttft_ms", real_llm)
-            prompt_toks = int(sum(numeric("prompt_tokens")))
-            comp_toks = int(sum(numeric("completion_tokens")))
-            real_comp_toks = int(sum(numeric("completion_tokens", real_llm)))
-            # Generation time excludes time to first token (queueing, model load, prompt processing)
-            # when it is known; otherwise the whole call counts.
-            def generation_ms(span) -> float:
-                ttft = span.attributes.get("ttft_ms")
-                if isinstance(ttft, (int, float)) and 0 <= ttft < span.latency_ms:
-                    return span.latency_ms - ttft
-                return span.latency_ms
-            gen_seconds = sum(generation_ms(s) / 1000.0 for s in real_llm if s.latency_ms > 0)
-            spans_by_kind: Dict[str, int] = {}
-            for s in all_spans:
-                spans_by_kind[s.kind] = spans_by_kind.get(s.kind, 0) + 1
-
-            # Unknown values are None rather than invented defaults.
-            res = {
-                "total_traces": len(traces),
-                "total_spans": len(all_spans),
-                "simulated_llm_calls": sum(1 for s in llm_spans if s.attributes.get("simulated")),
-                "mean_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
-                "p50_latency_ms": _percentile(latencies, 0.50),
-                "p95_latency_ms": _percentile(latencies, 0.95),
-                "avg_ttft_ms": round(sum(ttft_values) / len(ttft_values), 2) if ttft_values else None,
-                "total_prompt_tokens": prompt_toks,
-                "total_completion_tokens": comp_toks,
-                "total_tokens": prompt_toks + comp_toks,
-                "tokens_per_second": round(real_comp_toks / gen_seconds, 1) if gen_seconds > 0 else None,
-                "error_rate_percent": (
-                    round(sum(1 for t in traces if t.status == "error") / len(traces) * 100.0, 2)
-                    if traces else None
-                ),
-                "spans_by_kind": spans_by_kind,
-                "total_cost_usd": round(sum(numeric("cost_usd")), 6),
-            }
-            self._cached_metrics = res
-            return {**res, "otlp_export": dict(self.export_stats)}
+    def snapshot(self) -> List[Trace]:
+        with self._lock:
+            return list(self._traces)
 
     def export_otel(self, traces: Optional[List[Trace]] = None) -> Dict[str, Any]:
         """Export traces as OTLP/JSON (one resource, one instrumentation scope)."""
@@ -419,6 +375,9 @@ class ObservabilityTracer:
         return {"resourceSpans": [{
             "resource": {"attributes": [
                 _otel_attribute("service.name", os.environ.get("OTEL_SERVICE_NAME", "costguard")),
+                # Which process sent the span (web app or runner) and on which pod or container.
+                _otel_attribute("costguard.process", PROCESS["name"]),
+                _otel_attribute("host.name", socket.gethostname()),
             ]},
             "scopeSpans": [{"scope": {"name": "costguard.observability"}, "spans": otel_spans}],
         }]}
@@ -437,6 +396,62 @@ class ObservabilityTracer:
                 return res.status_code in (200, 202)
         except Exception:
             return False
+
+
+def metrics_for(traces: List[Trace]) -> Dict[str, Any]:
+    """Aggregate KPIs over traces. Unknown values are None rather than invented defaults."""
+    all_spans = [s for t in traces for s in t.spans]
+    latencies = sorted(t.latency_ms for t in traces)
+    llm_spans = [s for s in all_spans if s.kind == "llm"]
+
+    def numeric(name: str, spans=all_spans) -> List[float]:
+        return [
+            s.attributes[name] for s in spans
+            if isinstance(s.attributes.get(name), (int, float))
+            and not isinstance(s.attributes.get(name), bool)
+        ]
+
+    # Simulated calls take microseconds, so they would swamp TTFT and throughput: those
+    # KPIs describe real model calls only. Token totals include everything.
+    real_llm = [s for s in llm_spans if not s.attributes.get("simulated")]
+    ttft_values = numeric("ttft_ms", real_llm)
+    prompt_toks = int(sum(numeric("prompt_tokens")))
+    comp_toks = int(sum(numeric("completion_tokens")))
+    real_comp_toks = int(sum(numeric("completion_tokens", real_llm)))
+    # Generation time excludes time to first token (queueing, model load, prompt processing)
+    # when it is known; otherwise the whole call counts.
+    def generation_ms(span) -> float:
+        ttft = span.attributes.get("ttft_ms")
+        if isinstance(ttft, (int, float)) and 0 <= ttft < span.latency_ms:
+            return span.latency_ms - ttft
+        return span.latency_ms
+    gen_seconds = sum(generation_ms(s) / 1000.0 for s in real_llm if s.latency_ms > 0)
+    spans_by_kind: Dict[str, int] = {}
+    for s in all_spans:
+        spans_by_kind[s.kind] = spans_by_kind.get(s.kind, 0) + 1
+
+    # Unknown values are None rather than invented defaults.
+    res = {
+        "total_traces": len(traces),
+        "total_spans": len(all_spans),
+        "llm_calls": len(llm_spans),
+        "simulated_llm_calls": sum(1 for s in llm_spans if s.attributes.get("simulated")),
+        "mean_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
+        "p50_latency_ms": _percentile(latencies, 0.50),
+        "p95_latency_ms": _percentile(latencies, 0.95),
+        "avg_ttft_ms": round(sum(ttft_values) / len(ttft_values), 2) if ttft_values else None,
+        "total_prompt_tokens": prompt_toks,
+        "total_completion_tokens": comp_toks,
+        "total_tokens": prompt_toks + comp_toks,
+        "tokens_per_second": round(real_comp_toks / gen_seconds, 1) if gen_seconds > 0 else None,
+        "error_rate_percent": (
+            round(sum(1 for t in traces if t.status == "error") / len(traces) * 100.0, 2)
+            if traces else None
+        ),
+        "spans_by_kind": spans_by_kind,
+        "total_cost_usd": round(sum(numeric("cost_usd")), 8),
+    }
+    return res
 
 
 # Global singleton tracer

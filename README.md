@@ -60,9 +60,16 @@ python -m costguard gate --baseline base.json --candidate pr.json \
 ```bash
 cp .env.example .env
 COSTGUARD_DEMO=1 docker compose --profile demo up -d --build --wait
-# browse http://localhost:8000 — "Create demo comparison" runs real jobs on the offline simulator
+# browse http://localhost:8000 — "Create a demo comparison" runs real jobs on the offline simulator
 docker compose --profile demo exec -T app python -m tests.e2e
 ```
+
+The UI follows the workflow: **Models** (connected providers, the analyst model) → **Run** (a
+suite of questions against a model picked from a list, with its list price) → **Compare**
+(baseline vs candidate, pass/fail/inconclusive in plain words) → **Investigate** (an analyst
+model explains a regression and proposes a prompt you can run and compare in one click).
+**What-if prices** re-prices a measured run; **Traces** shows every model call from the web
+app and the runner (read from Jaeger).
 
 The app and runner call model providers directly (`costguard/providers.py`); enable one by
 setting its key in `.env` (see `.env.example`). Any other OpenAI-compatible endpoint (LiteLLM,
@@ -171,7 +178,8 @@ base's recorded run at Vertex list prices (see `examples/support_suite/README.md
   ```
 - **Observability**: an in-process tracer with W3C `traceparent`/`tracestate` propagation (the incoming sampled flag is echoed
   on responses, but every trace is still recorded locally), span waterfalls at
-  `/observability`, percentiles, and OTLP/JSON export (`/api/v1/observability/otel`). With
+  `/observability` (the runner's runs and investigations too, read back from Jaeger when
+  `JAEGER_QUERY_URL` is set), percentiles, and OTLP/JSON export (`/api/v1/observability/otel`). With
   `OTEL_EXPORTER_OTLP_ENDPOINT` set, finished traces are batched to an OpenTelemetry Collector,
   which forwards them to Jaeger (both in the Compose `demo`/`otel` profiles and in `k8s/`). TTFT is reported only for streamed
   calls; every trace shown comes from a real request (nothing is seeded).
@@ -183,7 +191,7 @@ base's recorded run at Vertex list prices (see `examples/support_suite/README.md
   demos. Reasoning models' hidden reasoning is kept apart from the answer, and answers cut off by
   `max_tokens` are flagged, so an empty reply is never scored as a success. Free tiers are paced per
   provider (`COSTGUARD_MIN_INTERVAL_<PROVIDER>`), and 429s are retried using `Retry-After`. With no
-  provider named (CLI, demos, `POST /api/v1/llm/chat`, the observability page), the labelled
+  provider named (CLI, demos, `POST /api/v1/llm/chat`, the Traces page), the labelled
   offline simulator is used, so nothing spends quota by accident.
 
   ```bash

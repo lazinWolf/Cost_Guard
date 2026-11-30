@@ -50,12 +50,12 @@ class ReadinessPageTests(unittest.TestCase):
     def test_known_analyst_prices_are_offered(self):
         with patch("costguard.web.db.get_analyst_settings", return_value=None):
             page = self.client.get("/connections").text
-        self.assertIn('"vertex/gemini-3.5-flash-lite": {"input": 0.3', page.replace("\n", ""))
+        self.assertIn('value="vertex/gemini-3.5-flash-lite" data-price=\'{"input": 0.3', page)
 
-    def test_observability_says_where_runner_traces_go(self):
+    def test_traces_page_explains_where_runner_calls_come_from(self):
         with patch("costguard.web.db.is_db_online", return_value=False):
-            self.assertIn("runner process", self.client.get("/observability").text)
-
+            page = self.client.get("/observability").text
+        self.assertIn("Runs and investigations happen in the runner", page)
 
 if __name__ == "__main__":
     unittest.main()

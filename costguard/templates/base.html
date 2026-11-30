@@ -10,14 +10,26 @@
     * { box-sizing: border-box; } body { margin: 0; } a { color: #165e4b; }
     header { background: #102e29; color: #fff; padding: 1rem 2rem; display: flex; gap: 2rem; align-items: center; }
     header a { color: #d9f4e8; text-decoration: none; } header strong { font-size: 1.25rem; color: #fff; }
-    nav { display: flex; flex-wrap: wrap; gap: 1.25rem; }
+    nav { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
+    nav a { padding: .35rem .7rem; border-radius: 6px; } nav a:hover { background: #1c4a42; }
+    nav a.active { background: #d9f4e8; color: #102e29; font-weight: 600; } nav a.muted-link { opacity: .75; }
+    .lead { font-size: 1.05rem; color: #3b4d49; max-width: 52rem; margin-top: 0; }
+    .help { color: #586a66; font-size: .9rem; margin: .2rem 0 .4rem; font-weight: 400; }
+    .steps { counter-reset: step; display: grid; grid-template-columns: repeat(auto-fit,minmax(220px,1fr)); gap: 1rem; }
+    .card.step { position: relative; padding-top: 3.2rem; } .step::before { counter-increment: step; content: counter(step); position: absolute; top: 1rem; left: 1.2rem; width: 1.6rem; height: 1.6rem; border-radius: 50%; background: #176a50; color: #fff; display: grid; place-items: center; font-weight: 700; font-size: .9rem; }
+    .verdict { border-radius: 12px; padding: 1rem 1.2rem; margin: 1rem 0; font-size: 1.05rem; } .verdict strong { font-size: 1.2rem; }
+    .verdict.pass { background: #e3f4ea; border: 1px solid #9fd3b5; color: #0f4f3c; } .verdict.fail { background: #fbe9e2; border: 1px solid #e8b29c; color: #7c2f12; } .verdict.inconclusive { background: #fdf3dc; border: 1px solid #ecd08a; color: #6b4b00; }
+    .button.secondary, button.secondary { background: #e5efe9; color: #102e29; } .button.secondary:hover, button.secondary:hover { background: #cfe2d7; color: #102e29; }
+    button.link { background: none; color: #a64622; padding: .2rem .4rem; } button.link:hover { background: #fbe9e2; color: #a64622; }
+    .cases td { padding: .4rem; } .cases textarea { min-height: 3.2rem; font-family: inherit; font-size: .95rem; } .cases input { font-size: .95rem; }
+    .price-line { margin: .4rem 0; } .pill { display: inline-block; padding: .1rem .55rem; border-radius: 999px; background: #e5efe9; font-size: .85rem; }
     main { max-width: 1180px; margin: 2rem auto; padding: 0 1rem 3rem; }
     h1 { font-size: 2rem; margin-bottom: .3rem; } h2 { font-size: 1.2rem; }
     .muted { color: #586a66; } .grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(260px,1fr)); gap: 1rem; }
     .card { background: white; border: 1px solid #d8e2dc; border-radius: 12px; padding: 1.2rem; margin: 1rem 0; box-shadow: 0 2px 12px #1e3d3110; }
     label { display:block; font-weight: 600; margin: .8rem 0 .25rem; }
     input, select, textarea { width: 100%; border: 1px solid #b8ccc1; border-radius: 7px; padding: .65rem; font: inherit; background: white; }
-    textarea { min-height: 18rem; font-family: ui-monospace, monospace; font-size: .85rem; }
+    textarea { min-height: 8rem; font-family: inherit; } textarea.code { min-height: 18rem; font-family: ui-monospace, monospace; font-size: .85rem; }
     [hidden] { display: none !important; }
     button, .button { border: 0; background: #176a50; color: white; padding: .7rem 1rem; border-radius: 7px; font: inherit; cursor: pointer; text-decoration: none; display: inline-block; }
     button:hover, .button:hover { background: #0f4f3c; color:white; }
@@ -29,8 +41,19 @@
     .notice { padding: .8rem; border-radius: 7px; margin: 1rem 0; background: #e5efe9; }
     .row { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; }
   </style>
+  <script>
+    // Shared helpers for the model picker (templates/_macros.html) and API calls.
+    function pickedModel(id){const s=document.getElementById(id);if(!s)return null;const v=(s.value==='__other'?document.getElementById(id+'-other').value:s.value).trim();const i=v.indexOf('/');return i>0&&i<v.length-1?{provider:v.slice(0,i),model:v.slice(i+1),id:v}:null;}
+    function pickedPrice(id){const s=document.getElementById(id);if(!s||s.value==='__other')return null;const o=s.selectedOptions[0];return o&&o.dataset.price?JSON.parse(o.dataset.price):null;}
+    function selectModel(id,value){const s=document.getElementById(id);if(!s)return;if([...s.options].some(o=>o.value===value)){s.value=value;}else{s.value='__other';document.getElementById(id+'-other').value=value;}s.dispatchEvent(new Event('change',{bubbles:true}));}
+    document.addEventListener('change',e=>{const t=e.target;if(t.classList&&t.classList.contains('model-picker')){const o=document.getElementById(t.dataset.other);if(o)o.hidden=t.value!=='__other';}});
+    async function api(path,body,method){const r=await fetch('/api/v1/'+path,{method:method||(body?'POST':'GET'),headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const d=await r.json().catch(()=>({}));if(!r.ok){const x=d.detail;throw Error(typeof x==='string'?x:Array.isArray(x)?x.map(i=>(i.loc||[]).slice(1).join('.')+': '+i.msg).join('; '):JSON.stringify(x));}return d;}
+  </script>
 </head>
 <body><header><a href="/"><strong>CostGuard</strong></a><nav>
-  <a href="/">Overview</a><a href="/observability">Observability</a><a href="/investigations">Investigations</a><a href="/connections">Connections</a><a href="/experiments">Experiments</a>
-  <a href="/reports">Reports</a><a href="/scenarios">Scenarios</a><a href="/docs">API</a>
+  {%- set path = request.url.path %}
+  {%- for href, label, match in [("/", "Home", ["/"]), ("/connections", "Models", ["/connections"]), ("/experiments", "Run", ["/experiments", "/jobs", "/artifacts"]), ("/reports", "Compare", ["/reports"]), ("/investigations", "Investigate", ["/investigations"]), ("/scenarios", "What-if prices", ["/scenarios"]), ("/observability", "Traces", ["/observability"])] %}
+  <a href="{{href}}"{% if (href == "/" and path == "/") or (href != "/" and path.startswith(match[0])) or (match|length > 1 and (path.startswith(match[1]) or path.startswith(match[2]))) %} class="active" aria-current="page"{% endif %}>{{label}}</a>
+  {%- endfor %}
+  <a href="/docs" class="muted-link">API</a>
 </nav>{% if auth_enabled() and request.url.path != "/login" %}<form method="post" action="/logout" style="margin-left:auto"><button type="submit">Sign out</button></form>{% endif %}</header><main>{% if not db_online() %}<div class="notice" role="alert"><strong>Database unavailable.</strong> Saved runs, reports and jobs cannot be shown or created until Postgres is reachable (check <code>DATABASE_URL</code>). Nothing on this page is placeholder data.</div>{% endif %}{% block content %}{% endblock %}</main></body></html>

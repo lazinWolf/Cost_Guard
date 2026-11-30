@@ -1,202 +1,85 @@
-{% extends "base.html" %}
-{% block title %}Observability & Trace Telemetry · CostGuard{% endblock %}
+{% extends "base.html" %}{% from "_macros.html" import model_picker %}
+{% block title %}Traces · CostGuard{% endblock %}
 {% block content %}
-<div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 1.5rem; flex-wrap: wrap; gap: 1rem;">
-  <div>
-    <h1>LLM Observability & Distributed Tracing</h1>
-    <p class="muted">OpenTelemetry-compatible distributed traces, span waterfalls, token latency breakdown, and execution profiling.</p>
-  </div>
-  <div style="display: flex; gap: 0.75rem;">
-    <a class="button" href="/api/v1/observability/otel" target="_blank" style="background: #1e3d31; font-size: 0.9rem;">Export OpenTelemetry JSON</a>
-    <button onclick="refreshTraces()" style="font-size: 0.9rem;">Refresh Telemetry</button>
-  </div>
+<div class="row" style="justify-content: space-between; align-items: flex-end;">
+  <div><h1>Traces</h1>
+  <p class="lead">A timeline of every model call CostGuard makes, from test runs, investigations and the box below, with tokens, cost and time per call. Use it to see where time and money go inside a run.</p></div>
+  <div class="row"><a class="button secondary" href="/api/v1/observability/otel" target="_blank">Download (OpenTelemetry JSON)</a><button onclick="location.reload()">Refresh</button></div>
+</div>
+{% if trace_source == "jaeger" %}<p class="help">Showing traces from all CostGuard processes (web app and runner), read from Jaeger.</p>
+{% elif trace_source == "local-jaeger-unreachable" %}<p class="notice">Jaeger could not be reached, so only this web process's traces are shown. Runs and investigations happen in the runner; their calls appear here once Jaeger is back. Their cost and usage are always on each run's page.</p>
+{% else %}<p class="notice">Only this web process's traces are shown. Runs and investigations happen in the runner: set <code>OTEL_EXPORTER_OTLP_ENDPOINT</code> on both and <code>JAEGER_QUERY_URL</code> here to see their model calls (Compose's <code>demo</code> profile and Kubernetes do this). Their cost and usage are always on each run's page.</p>{% endif %}
+
+<div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));">
+  <div class="card"><div class="help">Model calls</div><div class="metric">{{ metrics.llm_calls }}</div><p class="help">{{ metrics.simulated_llm_calls }} on the offline simulator</p></div>
+  <div class="card"><div class="help">Tokens</div><div class="metric">{{ "{:,}".format(metrics.total_tokens) }}</div><p class="help">{{ "{:,}".format(metrics.total_prompt_tokens) }} in · {{ "{:,}".format(metrics.total_completion_tokens) }} out</p></div>
+  <div class="card"><div class="help">Model spend</div><div class="metric">${{ "%.4f"|format(metrics.total_cost_usd) }}</div><p class="help">Calls with a known price</p></div>
+  <div class="card"><div class="help">Generation speed</div><div class="metric">{{ metrics.tokens_per_second if metrics.tokens_per_second is not none else "n/a" }}{% if metrics.tokens_per_second is not none %} <span class="help">tokens/s</span>{% endif %}</div><p class="help">Real models only{% if metrics.avg_ttft_ms is not none %} · first token after {{ metrics.avg_ttft_ms }} ms{% endif %}</p></div>
+  <div class="card"><div class="help">Errors</div><div class="metric{% if metrics.error_rate_percent %} fail{% endif %}">{{ "%s%%"|format(metrics.error_rate_percent) if metrics.error_rate_percent is not none else "n/a" }}</div><p class="help">of {{ metrics.total_traces }} traces · p95 {{ metrics.p95_latency_ms if metrics.p95_latency_ms is not none else "n/a" }} ms</p></div>
 </div>
 
-<!-- Telemetry KPI Cards -->
-<div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));">
-  <div class="card" style="border-top: 4px solid #176a50;">
-    <h2 style="font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; color: #586a66; margin: 0 0 0.5rem;">P95 Latency</h2>
-    <div class="metric" style="color: #102e29;">{{ metrics.p95_latency_ms if metrics.p95_latency_ms is not none else "n/a" }} <span style="font-size: 1rem; font-weight: normal; color: #586a66;">ms</span></div>
-    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">{% if metrics.total_traces %}Mean: {{ metrics.mean_latency_ms }} ms · P50: {{ metrics.p50_latency_ms }} ms{% else %}No traces yet{% endif %}</p>
+<section class="card"><h2>Try a model</h2>
+  <p class="help">Ask one question and watch the call appear below. Real models use your provider quota and cost money; the offline simulator is free.</p>
+  <div class="grid" style="grid-template-columns: minmax(240px, 1fr) 2fr; align-items: start;">
+    <div><label for="try-model">Model</label>{{ model_picker("try-model", model_groups, (model_groups[0].models[0].id if model_groups else none)) }}</div>
+    <div><label for="prompt-input">Question</label><input id="prompt-input" value="In one sentence, what does a pre-deployment cost gate do?"></div>
   </div>
-
-  <div class="card" style="border-top: 4px solid #0284c7;">
-    <h2 style="font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; color: #586a66; margin: 0 0 0.5rem;">Time to First Token (TTFT)</h2>
-    <div class="metric" style="color: #0369a1;">{{ metrics.avg_ttft_ms if metrics.avg_ttft_ms is not none else "n/a" }} <span style="font-size: 1rem; font-weight: normal; color: #586a66;">ms</span></div>
-    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">Average over streamed real-model calls only</p>
-  </div>
-
-  <div class="card" style="border-top: 4px solid #8b5cf6;">
-    <h2 style="font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; color: #586a66; margin: 0 0 0.5rem;">Token Throughput</h2>
-    <div class="metric" style="color: #6d28d9;">{{ metrics.tokens_per_second if metrics.tokens_per_second is not none else "n/a" }} <span style="font-size: 1rem; font-weight: normal; color: #586a66;">tok/s</span></div>
-    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">Real-model output tokens per second of generation · {{ metrics.total_tokens }} tokens in all ({{ metrics.simulated_llm_calls }} simulated calls)</p>
-  </div>
-
-  <div class="card" style="border-top: 4px solid {% if metrics.error_rate_percent %}#e11d48{% else %}#16a34a{% endif %};">
-    <h2 style="font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; color: #586a66; margin: 0 0 0.5rem;">Error Rate</h2>
-    <div class="metric" style="color: {% if metrics.error_rate_percent %}#be123c{% else %}#15803d{% endif %};">{{ "%s%%"|format(metrics.error_rate_percent) if metrics.error_rate_percent is not none else "n/a" }}</div>
-    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">{{ metrics.total_traces }} traces ({{ metrics.total_spans }} spans) in this API process. Experiment and investigation model calls run in the runner process and are exported to the OpenTelemetry Collector{% if otel_export %} (view them in Jaeger){% endif %}; their usage and cost are on each run and report.</p>
-  </div>
-</div>
-
-<!-- Live Interactive LLM Testing Sandbox -->
-<section class="card" style="background: linear-gradient(145deg, #ffffff, #f7faf8); border-left: 4px solid #176a50;">
-  <h2>Live LLM Execution & Trace Generator</h2>
-  <p class="muted" style="margin-top: 0.2rem;">Send a query through the CostGuard unified LLM engine to trigger live inference, RAG retrieval, and immediate trace generation.</p>
-  <div style="display: flex; gap: 0.75rem; margin-top: 1rem; flex-wrap: wrap;">
-    <select id="provider-input" title="Model provider. Real providers use your API keys and quota.">
-      {% set labels = {"simulator": "simulator (offline, no quota)", "vertex": "vertex (Google Cloud, no key)"} %}
-      {% for name in providers %}<option value="{{ name }}"{% if loop.first %} selected{% endif %}>{{ labels.get(name, name) }}</option>{% endfor %}
-    </select>
-    <input id="model-input" type="text" placeholder="model (provider default)" title="Model ID; blank uses the provider's default (for Ollama, name an installed model)" style="width: 220px;">
-    <input id="prompt-input" type="text" placeholder="Ask a question (e.g., 'How does CostGuard gate CI/CD regressions?' or 'What are valid step kinds?')" value="How does CostGuard gate regressions in CI/CD?" style="flex: 1; min-width: 280px;">
-    <button onclick="runLiveLLM()" id="run-llm-btn" style="min-width: 140px;">Execute LLM Call</button>
-  </div>
-  <div id="llm-output" class="notice" style="display: none; margin-top: 1rem; background: #eaf4ef; border: 1px solid #c7e2d3;">
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-      <strong style="color: #102e29;" id="llm-model-badge">LLM Output</strong>
-      <span class="muted" id="llm-stats-badge" style="font-size: 0.85rem;"></span>
-    </div>
-    <div id="llm-response-text" style="font-family: inherit; line-height: 1.5; color: #172024;"></div>
-  </div>
+  <p><button onclick="runLiveLLM()" id="run-llm-btn">Send</button></p>
+  <div id="llm-output" class="notice" hidden><div class="row" style="justify-content: space-between;"><strong id="llm-model-badge"></strong><span class="help" id="llm-stats-badge"></span></div><div id="llm-response-text" style="white-space: pre-wrap; margin-top: .4rem;"></div></div>
 </section>
 
-<!-- Distributed Trace Explorer & Waterfall -->
 <section class="card">
-  <h2>Distributed Traces (OpenTelemetry Spans)</h2>
-  <p class="muted">Click any trace below to expand its hierarchical span waterfall, latency flame bars, and token telemetry.</p>
-
-  <div style="overflow-x: auto; margin-top: 1rem;">
-    <table>
-      <thead>
-        <tr style="background: #f1f5f2;">
-          <th style="width: 140px;">Trace ID</th>
-          <th>Workflow Name</th>
-          <th style="width: 110px;">Status</th>
-          <th style="width: 90px;">Spans</th>
-          <th style="width: 110px;">Duration</th>
-          <th style="width: 120px;">Tokens</th>
-          <th style="width: 100px;">Cost</th>
-          <th style="width: 100px;">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for t in traces %}
-        <tr style="cursor: pointer;" onclick="toggleWaterfall('{{ t.trace_id }}')">
-          <td><code style="font-weight: 600; color: #165e4b;">{{ t.trace_id }}</code></td>
-          <td><strong>{{ t.name }}</strong></td>
-          <td><span class="status {{ t.status }}">{{ t.status.upper() }}</span></td>
-          <td>{{ t.span_count }} spans</td>
-          <td><strong>{{ t.latency_ms }} ms</strong></td>
-          <td>{{ t.total_tokens }} toks</td>
-          <td>${{ "%.5f"|format(t.total_cost_usd) }}</td>
-          <td><button onclick="event.stopPropagation(); toggleWaterfall('{{ t.trace_id }}')" style="padding: 0.35rem 0.65rem; font-size: 0.8rem;">Waterfall</button></td>
-        </tr>
-        <tr id="waterfall-row-{{ t.trace_id }}" style="display: none; background: #fafcfa;">
-          <td colspan="8" style="padding: 1.25rem 1.5rem; border-bottom: 2px solid #d8e2dc;">
-            <div style="margin-bottom: 0.75rem; display: flex; justify-content: space-between; align-items: center;">
-              <span style="font-weight: 600; font-size: 0.95rem; color: #102e29;">Trace Hierarchy: <code>{{ t.trace_id }}</code></span>
-              <span class="muted" style="font-size: 0.85rem;">Total Latency: {{ t.latency_ms }} ms · {{ t.span_count }} Spans</span>
-            </div>
-            
-            <div style="background: #ffffff; border: 1px solid #e1ebe5; border-radius: 8px; padding: 0.75rem;">
-              {% for s in t.spans %}
-              <div style="margin: 0.5rem 0; padding: 0.6rem; border-radius: 6px; background: #f7f9f7; border-left: 4px solid {% if s.kind == 'workflow' %}#176a50{% elif s.kind == 'retrieval' %}#0284c7{% elif s.kind == 'llm' %}#8b5cf6{% elif s.kind == 'evaluation' %}#f59e0b{% else %}#64748b{% endif %};">
-                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
-                  <div>
-                    <span style="background: #e2ede7; color: #102e29; font-size: 0.75rem; font-weight: 700; padding: 0.2rem 0.45rem; border-radius: 4px; text-transform: uppercase;">{{ s.kind }}</span>
-                    <strong style="margin-left: 0.5rem; font-size: 0.95rem;">{{ s.name }}</strong>
-                    <span class="muted" style="font-size: 0.8rem; margin-left: 0.5rem;">(span_id: {{ s.span_id }})</span>
-                  </div>
-                  <div>
-                    <strong style="color: #102e29;">{{ s.latency_ms }} ms</strong>
-                    <span class="status {{ s.status }}" style="margin-left: 0.5rem;">{{ s.status }}</span>
-                  </div>
-                </div>
-
-                <!-- Waterfall bar: positioned by start offset, sized by duration, both clamped to the trace -->
-                {% set total_ms = [t.latency_ms, 1] | max %}
-                {% set offset_pct = [[(s.offset_ms or 0) / total_ms * 100, 0] | max, 100] | min %}
-                {% set width_pct = [[s.latency_ms / total_ms * 100, 0] | max, 100 - offset_pct] | min %}
-                <div style="width: 100%; height: 6px; background: #e5ece8; border-radius: 3px; margin: 0.4rem 0; overflow: hidden; position: relative;" title="starts +{{ s.offset_ms if s.offset_ms is not none else 'n/a' }} ms, lasts {{ s.latency_ms }} ms">
-                  <div style="height: 100%; margin-left: {{ offset_pct | round(2) }}%; width: {{ width_pct | round(2) }}%; min-width: 2px; background: {% if s.kind == 'workflow' %}#176a50{% elif s.kind == 'retrieval' %}#0284c7{% elif s.kind == 'llm' %}#8b5cf6{% elif s.kind == 'evaluation' %}#f59e0b{% else %}#64748b{% endif %};"></div>
-                </div>
-
-                <!-- Span Attributes Badge List -->
-                {% if s.attributes %}
-                <div style="display: flex; gap: 0.4rem; flex-wrap: wrap; margin-top: 0.4rem;">
-                  {% for k, v in s.attributes.items() %}
-                  <span style="font-size: 0.78rem; background: #ffffff; border: 1px solid #d9e4de; padding: 0.15rem 0.4rem; border-radius: 4px; color: #374151;">
-                    <strong style="color: #165e4b;">{{ k }}:</strong> {{ v }}
-                  </span>
-                  {% endfor %}
-                </div>
-                {% endif %}
-              </div>
-              {% endfor %}
-            </div>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+  <div class="row" style="justify-content: space-between;"><h2>Recent traces</h2>
+  <label class="row" style="font-weight: 400; margin: 0;"><input type="checkbox" id="all-requests" style="width: auto;"> Also show page and API requests</label></div>
+  <p class="help">Click a row to see its steps on a timeline.</p>
+  <div style="overflow-x: auto;"><table>
+    <thead><tr><th>When</th><th>What</th><th>Model calls</th><th>Tokens</th><th>Cost</th><th>Duration</th><th>Status</th></tr></thead>
+    <tbody id="trace-rows">
+    {% for t in traces %}{% set calls = t.spans|selectattr("kind", "equalto", "llm")|list %}
+    <tr class="trace-row" data-llm="{{ calls|length }}" style="cursor: pointer;" onclick="toggleWaterfall('{{ t.trace_id }}')">
+      <td class="help" title="{{ t.trace_id }}">{{ t.start_time|ts }}</td>
+      <td><strong>{{ t.name }}</strong>{% if t.metadata and t.metadata.process %} <span class="pill" title="process">{{ t.metadata.process }}</span>{% endif %}</td>
+      <td>{{ calls|length or "" }}</td>
+      <td>{{ "{:,}".format(t.total_tokens) if t.total_tokens else "" }}</td>
+      <td>{{ ("$%.5f"|format(t.total_cost_usd)) if t.total_cost_usd else "" }}</td>
+      <td>{{ t.latency_ms|round(1) }} ms</td>
+      <td><span class="status {{ t.status }}">{{ t.status }}</span></td>
+    </tr>
+    <tr id="waterfall-row-{{ t.trace_id }}" class="waterfall" hidden><td colspan="7" style="background: #fafcfa;">
+      {% set total_ms = [t.latency_ms, 1] | max %}
+      {% for s in t.spans %}
+      {% set color = {'workflow': '#176a50', 'retrieval': '#0284c7', 'llm': '#8b5cf6', 'evaluation': '#f59e0b', 'server': '#64748b'}.get(s.kind, '#64748b') %}
+      <div style="margin: .35rem 0; padding: .5rem .6rem; border-radius: 6px; background: #fff; border-left: 4px solid {{ color }};">
+        <div class="row" style="justify-content: space-between;">
+          <div><span class="pill">{{ {'llm': 'model call', 'workflow': 'step', 'server': 'request'}.get(s.kind, s.kind) }}</span> <strong>{{ s.name }}</strong></div>
+          <div><strong>{{ s.latency_ms|round(1) }} ms</strong> <span class="status {{ s.status }}">{{ s.status }}</span></div>
+        </div>
+        {% set offset_pct = [[(s.offset_ms or 0) / total_ms * 100, 0] | max, 100] | min %}
+        {% set width_pct = [[s.latency_ms / total_ms * 100, 0] | max, 100 - offset_pct] | min %}
+        <div style="height: 6px; background: #e5ece8; border-radius: 3px; margin: .4rem 0; overflow: hidden;" title="starts +{{ s.offset_ms if s.offset_ms is not none else 'n/a' }} ms"><div style="height: 100%; margin-left: {{ offset_pct|round(2) }}%; width: {{ width_pct|round(2) }}%; min-width: 2px; background: {{ color }};"></div></div>
+        {% if s.kind == 'llm' %}<div class="help">{{ s.attributes.provider }}/{{ s.attributes.model }}{% if s.attributes.prompt_tokens is defined %} · {{ s.attributes.prompt_tokens }} in / {{ s.attributes.completion_tokens }} out tokens{% endif %}{% if s.attributes.cost_usd is defined %} · ${{ "%.6f"|format(s.attributes.cost_usd) }}{% endif %}{% if s.attributes.truncated %} · <strong class="fail">answer cut off at the token limit</strong>{% endif %}{% if s.attributes.simulated %} · simulated{% endif %}</div>{% endif %}
+        {% if s.attributes %}<details><summary class="help">All attributes</summary><div class="row" style="gap: .3rem;">{% for k, v in s.attributes.items() %}<span class="pill"><strong>{{ k }}</strong>: {{ v }}</span>{% endfor %}</div></details>{% endif %}
+      </div>
+      {% endfor %}
+    </td></tr>
+    {% endfor %}
+    </tbody></table></div>
+  <p id="no-traces" class="muted" hidden>No model calls traced yet. Start a run, or send a question above. Tick the box to see page requests too.</p>
 </section>
 
 <script>
-function toggleWaterfall(traceId) {
-  const row = document.getElementById('waterfall-row-' + traceId);
-  if (!row) return;
-  row.style.display = (row.style.display === 'none' || row.style.display === '') ? 'table-row' : 'none';
-}
-
-function refreshTraces() {
-  window.location.reload();
-}
-
-async function runLiveLLM() {
-  const input = document.getElementById('prompt-input');
-  const btn = document.getElementById('run-llm-btn');
-  const outBox = document.getElementById('llm-output');
-  const outText = document.getElementById('llm-response-text');
-  const badge = document.getElementById('llm-model-badge');
-  const stats = document.getElementById('llm-stats-badge');
-
-  const question = input.value.trim();
-  if (!question) return;
-
-  btn.disabled = true;
-  btn.textContent = 'Generating...';
-
-  try {
-    const res = await fetch('/api/v1/llm/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        provider: document.getElementById('provider-input').value,
-        model: document.getElementById('model-input').value.trim() || null,
-        messages: [
-          { role: 'system', content: 'You are CostGuard AI Assistant for AI DevOps and economic observability.' },
-          { role: 'user', content: question }
-        ]
-      })
-    });
-
-    const data = await res.json();
-    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail) || 'Inference error');
-
-    outBox.style.display = 'block';
-    badge.textContent = `Provider: ${data.provider} · Model: ${data.model}${data.simulated ? ' (simulated)' : ''}`;
-    const na = (v, unit = '') => (v === null || v === undefined) ? 'n/a' : `${v}${unit}`;
-    stats.textContent = `${na(data.latency_ms, ' ms')} · ${na(data.total_tokens)} tokens · TTFT ${na(data.ttft_ms, ' ms')} · Trace: ${data.trace_id}`;
-    outText.textContent = data.content;
-  } catch (err) {
-    outBox.style.display = 'none';
-    alert('Execution error: ' + err.message);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = 'Execute LLM Call';
-  }
-}
+function toggleWaterfall(id){const row=document.getElementById('waterfall-row-'+id);if(row)row.hidden=!row.hidden;}
+function applyFilter(){const all=document.getElementById('all-requests').checked;let shown=0;
+  document.querySelectorAll('.trace-row').forEach(r=>{const show=all||r.dataset.llm!=='0';r.hidden=!show;if(show)shown++;const w=r.nextElementSibling;if(!show&&w)w.hidden=true;});
+  document.getElementById('no-traces').hidden=shown>0;}
+document.getElementById('all-requests').addEventListener('change',applyFilter);applyFilter();
+async function runLiveLLM(){const btn=document.getElementById('run-llm-btn');const out=document.getElementById('llm-output');const question=document.getElementById('prompt-input').value.trim();const chosen=pickedModel('try-model');
+  if(!question)return;if(!chosen){alert('Choose a model');return;}btn.disabled=true;btn.textContent='Waiting for the model…';
+  try{const data=await api('llm/chat',{provider:chosen.provider,model:chosen.model,messages:[{role:'user',content:question}]});
+    out.hidden=false;document.getElementById('llm-model-badge').textContent=data.provider+'/'+data.model+(data.simulated?' (simulated)':'');
+    const na=(v,u='')=>(v===null||v===undefined)?'n/a':v+u;document.getElementById('llm-stats-badge').textContent=na(data.latency_ms,' ms')+' · '+na(data.total_tokens)+' tokens'+(data.cost_usd!=null?' · $'+data.cost_usd:'');
+    document.getElementById('llm-response-text').textContent=data.content||'(empty answer)';setTimeout(()=>location.reload(),2500);}
+  catch(e){out.hidden=false;document.getElementById('llm-model-badge').textContent='The call failed';document.getElementById('llm-response-text').textContent=e.message;}
+  finally{btn.disabled=false;btn.textContent='Send';}}
 </script>
 {% endblock %}

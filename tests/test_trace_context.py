@@ -187,7 +187,6 @@ class SpanOffsetTests(unittest.TestCase):
 
     def test_waterfall_bars_are_positioned_by_offset_and_clamped(self):
         import re
-        from costguard import web
         trace = Trace(trace_id="trc-w", name="waterfall", start_time=100.0, end_time=100.4, latency_ms=400.0)
         trace.spans = [
             Span(span_id="s1", trace_id="trc-w", name="root", kind="workflow", start_time=100.0,
@@ -200,7 +199,7 @@ class SpanOffsetTests(unittest.TestCase):
         tracer_ = ObservabilityTracer()
         tracer_._traces.append(trace)
         from unittest.mock import patch
-        with patch.object(web, "tracer", tracer_), patch("costguard.db.is_db_online", return_value=True):
+        with patch("costguard.trace_store.tracer", tracer_), patch("costguard.db.is_db_online", return_value=True):
             html = TestClient(main.app).get("/observability").text
         bars = re.findall(r"margin-left: ([\d.]+)%; width: ([\d.]+)%", html)
         self.assertEqual([(float(a), float(b)) for a, b in bars], [(0.0, 100.0), (25.0, 25.0), (75.0, 25.0)])

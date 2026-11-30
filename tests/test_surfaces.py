@@ -51,11 +51,11 @@ class OfflineSurfaceTests(unittest.TestCase):
 
     def test_observability_page_renders_with_no_traces(self):
         from costguard.observability import ObservabilityTracer
-        with patch("costguard.web.tracer", ObservabilityTracer(max_traces=10)):
+        with patch("costguard.trace_store.tracer", ObservabilityTracer(max_traces=10)):
             response = self.client.get("/observability")
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("None", response.text)
-        self.assertIn("No traces yet", response.text)
+        self.assertIn("No model calls traced yet", response.text)
 
     def test_readiness_reports_database_down(self):
         self.assertEqual(self.client.get("/api/v1/ready").status_code, 503)

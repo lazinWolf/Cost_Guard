@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
@@ -149,13 +150,15 @@ def main():
         assert stale["result"]["cost_known"] is False
         scenario_pricing = json.loads(json.dumps(baseline["pricing"]))
         scenario_pricing["version"] = "hypothetical"
-        scenario_pricing["entries"][0]["input_per_million_usd"] = 5
+        entry = scenario_pricing["entries"][0]
+        entry["input_per_million_usd"] = str(Decimal(str(entry["input_per_million_usd"])) / 2)  # a price cut
         scenario = request(client, "POST", "/api/v1/scenarios", json={
             "artifact_id": baseline_id, "pricing": scenario_pricing,
             "monthly_requests": 100000,
         })
         assert scenario["status"] == "hypothetical"
-        assert scenario["cost_per_request_usd"]["candidate"] < scenario["cost_per_request_usd"]["baseline"]
+        cost = scenario["cost_per_request_usd"]
+        assert Decimal(cost["candidate"]) < Decimal(cost["baseline"]), cost
         for page in ("/", "/connections", "/experiments", "/reports",
                      f"/reports/{saved['id']}", f"/artifacts/{baseline_id}", "/scenarios",
                      "/investigations", f"/investigations/{investigation_id}"):
