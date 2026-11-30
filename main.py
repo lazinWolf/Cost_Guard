@@ -9,7 +9,7 @@ from sqlalchemy.exc import DBAPIError
 from costguard import ComparisonReport, ComparisonRequest, compare_workloads
 from costguard import auth
 from costguard.api import router
-from costguard.observability import extract_w3c_trace_context, inject_w3c_trace_context, tracer
+from costguard.observability import inject_w3c_trace_context, parse_w3c_trace_context, tracer
 from costguard.web import router as web_router
 from costguard.config import load_env
 from costguard.db import DatabaseUnavailable
@@ -69,9 +69,15 @@ async def otel_tracing_middleware(request: Request, call_next):
     if not _traced(request):
         return await call_next(request)
     # Join the caller's distributed trace when a valid W3C traceparent is forwarded.
-    trace_id, parent_id = extract_w3c_trace_context(dict(request.headers))
-    with tracer.start_trace(f"{request.method} {request.url.path}", trace_id=trace_id,
-                            remote_parent_span_id=parent_id) as trace:
+    # The sampled flag and tracestate are echoed on the response; this process records either way.
+    headers = dict(request.headers)
+    states = request.headers.getlist("tracestate")  # repeated headers form one list (W3C 3.3.1.1)
+    if len(states) > 1:
+        headers["tracestate"] = ",".join(state.strip() for state in states)
+    incoming = parse_w3c_trace_context(headers)
+    with tracer.start_trace(f"{request.method} {request.url.path}",
+                            trace_id=incoming.trace_id if incoming else None,
+                            remote_parent_span_id=incoming.parent_span_id if incoming else None) as trace:
         with tracer.start_span(f"{request.method} {request.url.path}", kind="server") as span:
             span.set_attribute("http.request.method", request.method)
             span.set_attribute("url.path", request.url.path)
@@ -84,7 +90,11 @@ async def otel_tracing_middleware(request: Request, call_next):
             span.set_attribute("http.response.status_code", response.status_code)
             if response.status_code >= 500:
                 span.status = "error"
-            for key, value in inject_w3c_trace_context(span.trace_id, span.span_id).items():
+            outgoing = inject_w3c_trace_context(
+                span.trace_id, span.span_id,
+                sampled=incoming.sampled if incoming else True,
+                tracestate=incoming.tracestate if incoming else None)
+            for key, value in outgoing.items():
                 response.headers[key] = value
             return response
 

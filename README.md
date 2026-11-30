@@ -134,11 +134,13 @@ PR comment (skipped for fork PRs). Both `fail` and `inconclusive` fail the check
   experiment you can run and compare from the UI.
 - **MCP server** (read-only, stdio): `list_runs`, `get_run`, `list_reports`, `get_report`,
   `compare_saved_runs`, `check_gate`, `inspect_hotspots`, `reprice_saved_run`,
-  `list_investigations`, `get_investigation`.
+  `list_investigations`, `get_investigation`. The three `list_*` tools return
+  `{items, next_cursor}` (`limit` default 50, max 200; pass `next_cursor` back as `cursor`).
   ```bash
   claude mcp add costguard -e DATABASE_URL=postgresql+psycopg://... -- python -m costguard.mcp_server
   ```
-- **Observability**: an in-process tracer with W3C `traceparent` propagation, span waterfalls at
+- **Observability**: an in-process tracer with W3C `traceparent`/`tracestate` propagation (the incoming sampled flag is echoed
+  on responses, but every trace is still recorded locally), span waterfalls at
   `/observability`, percentiles, and OTLP/JSON export (`/api/v1/observability/otel`). With
   `OTEL_EXPORTER_OTLP_ENDPOINT` set, finished traces are batched to an OpenTelemetry Collector,
   which forwards them to Jaeger (both in the Compose `demo`/`otel` profiles and in `k8s/`). TTFT is reported only for streamed

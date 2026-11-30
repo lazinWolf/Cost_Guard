@@ -212,8 +212,8 @@ def get_artifact(artifact_id: str) -> ExecutionArtifact | None:
         return ExecutionArtifact.model_validate(row.payload) if row else None
 
 
-def list_artifacts(limit: int = 50) -> list[dict]:
-    cache_key = f"artifacts_{limit}"
+def list_artifacts(limit: int = 50, offset: int = 0) -> list[dict]:
+    cache_key = f"artifacts_{limit}" if not offset else f"artifacts_{limit}_{offset}"
     cached = get_cached(cache_key)
     if cached is not None:
         return cached
@@ -222,8 +222,9 @@ def list_artifacts(limit: int = 50) -> list[dict]:
         stmt = (
             select(ArtifactRow)
             .options(load_only(ArtifactRow.id, ArtifactRow.suite_id, ArtifactRow.name, ArtifactRow.created_at))
-            .order_by(ArtifactRow.created_at.desc())
+            .order_by(ArtifactRow.created_at.desc(), ArtifactRow.id.desc())
             .limit(limit)
+            .offset(offset)
         )
         rows = session.scalars(stmt).all()
         res = [{"id": r.id, "suite_id": r.suite_id, "name": r.name, "created_at": r.created_at.isoformat()} for r in rows]
@@ -300,8 +301,8 @@ def get_comparison(report_id: str) -> dict | None:
         return {"id": row.id, "request": row.request_payload, "report": row.report} if row else None
 
 
-def list_comparisons(limit: int = 50) -> list[dict]:
-    cache_key = f"comparisons_{limit}"
+def list_comparisons(limit: int = 50, offset: int = 0) -> list[dict]:
+    cache_key = f"comparisons_{limit}" if not offset else f"comparisons_{limit}_{offset}"
     cached = get_cached(cache_key)
     if cached is not None:
         return cached
@@ -310,8 +311,9 @@ def list_comparisons(limit: int = 50) -> list[dict]:
         stmt = (
             select(ComparisonRow)
             .options(load_only(ComparisonRow.id, ComparisonRow.baseline_id, ComparisonRow.candidate_id, ComparisonRow.report, ComparisonRow.created_at))
-            .order_by(ComparisonRow.created_at.desc())
+            .order_by(ComparisonRow.created_at.desc(), ComparisonRow.id.desc())
             .limit(limit)
+            .offset(offset)
         )
         rows = session.scalars(stmt).all()
         res = [{"id": r.id, "baseline_id": r.baseline_id, "candidate_id": r.candidate_id,
@@ -458,8 +460,8 @@ def get_investigation(investigation_id: str) -> dict | None:
         return _investigation_view(row) if row else None
 
 
-def list_investigations(limit: int = 50) -> list[dict]:
-    cache_key = f"investigations_{limit}"
+def list_investigations(limit: int = 50, offset: int = 0) -> list[dict]:
+    cache_key = f"investigations_{limit}" if not offset else f"investigations_{limit}_{offset}"
     cached = get_cached(cache_key)
     if cached is not None:
         return cached
@@ -468,8 +470,9 @@ def list_investigations(limit: int = 50) -> list[dict]:
         stmt = (
             select(InvestigationRow)
             .options(load_only(InvestigationRow.id, InvestigationRow.report_id, InvestigationRow.state, InvestigationRow.request, InvestigationRow.created_at))
-            .order_by(InvestigationRow.created_at.desc())
+            .order_by(InvestigationRow.created_at.desc(), InvestigationRow.id.desc())
             .limit(limit)
+            .offset(offset)
         )
         rows = session.scalars(stmt).all()
         res = [{"id": row.id, "report_id": row.report_id, "state": row.state,
