@@ -33,6 +33,7 @@
 <div><label for="stop-after">Stop after spending (USD, optional)</label><input id="stop-after" type="number" min="0" step="any"></div></div></details>
 <details id="json-details"><summary>Edit as JSON</summary><p class="help">The exact specification that will be sent. Edit it and press "Use this JSON" to load it into the form.</p><textarea id="spec-json" class="code"></textarea><p><button type="button" class="secondary" onclick="useJson()">Use this JSON</button></p></details>
 
+<p id="token-warning" class="notice" hidden></p>
 <p class="row" style="margin-top:1.2rem"><button id="start-run" onclick="startRun()">Start run</button><span class="muted" id="run-summary"></span></p>
 <p id="message" class="notice" hidden></p>
 </div>
@@ -63,6 +64,10 @@ function showPrice(){const chosen=pickedModel('run-model');const price=specPrice
   else if(chosen){const connected=[...$('run-model').querySelectorAll('optgroup option')].some(o=>o.value.startsWith(chosen.provider+'/'));line.textContent=connected?'No list price is known for this model: enter its prices so cost can be computed.':chosen.provider+' is not connected in this deployment, so this run would fail. Choose a model from the list, or connect '+chosen.provider+' on the Models page.';}
   else line.textContent='';
   if(!nameEdited&&chosen){const own=base&&chosen.id===base.provider+'/'+base.model;$('name').value=own&&base.name?base.name:chosen.model.split('/').pop();}}
+const MIN_REAL_TOKENS=256;
+function checkTokens(){const chosen=pickedModel('run-model');const n=Number($('max-tokens').value);const w=$('token-warning');
+  const low=chosen&&chosen.provider!=='simulator'&&$('max-tokens').value!==''&&n<MIN_REAL_TOKENS;w.hidden=!low;
+  if(low)w.innerHTML='<strong>Answers are capped at '+n+' output tokens.</strong> Real models, and reasoning models such as Gemini 3.x in particular, spend output tokens on thinking before they answer, so with this cap many answers will be empty or cut off (and still billed). Raise it under <em>Limits</em> (for example to 1024) unless short answers are what you are testing.';}
 function buildSpec(){const chosen=pickedModel('run-model');if(!chosen)throw Error('Choose a model');
   let price=specPrice(chosen)||pickedPrice('run-model');if(!price){const i=$('in-price').value,o=$('out-price').value;if(i===''||o==='')throw Error('Enter the input and output prices for '+chosen.id);price={version:'entered-'+new Date().toISOString().slice(0,10),source:'entered on the Run page',input:Number(i),output:Number(o)};}
   const cases=[...$('cases').children].map(tr=>({case_id:tr.querySelector('.cid').value.trim(),prompt:tr.querySelector('.cprompt').value.trim(),...parseFacts(tr.querySelector('.cfacts').value)}));
@@ -74,6 +79,6 @@ function buildSpec(){const chosen=pickedModel('run-model');if(!chosen)throw Erro
 function useJson(){const msg=$('message');try{loadSpec(JSON.parse($('spec-json').value));msg.hidden=true;}catch(e){msg.hidden=false;msg.textContent='That JSON could not be loaded: '+e.message;}}
 $('json-details').addEventListener('toggle',()=>{if($('json-details').open){try{$('spec-json').value=JSON.stringify(buildSpec(),null,2);}catch(e){$('spec-json').value=JSON.stringify(base,null,2);}}});
 async function startRun(){const msg=$('message');const button=$('start-run');button.disabled=true;button.textContent='Queuing the run…';try{const spec=buildSpec();if(!spec.suite_id)throw Error('Give the suite a name');const job=await api('jobs',spec);location.href='/jobs/'+job.job_id;}catch(e){msg.hidden=false;msg.textContent=e.message;button.disabled=false;button.textContent='Start run';}}
-$('start').addEventListener('change',loadStart);$('run-model').addEventListener('change',showPrice);$('run-model-other').addEventListener('input',showPrice);$('name').addEventListener('input',()=>{nameEdited=true;});
-loadStart();
+$('start').addEventListener('change',()=>loadStart().then(checkTokens));$('run-model').addEventListener('change',checkTokens);$('max-tokens').addEventListener('input',checkTokens);$('run-model').addEventListener('change',showPrice);$('run-model-other').addEventListener('input',showPrice);$('name').addEventListener('input',()=>{nameEdited=true;});
+loadStart().then(checkTokens);
 </script>{% endblock %}

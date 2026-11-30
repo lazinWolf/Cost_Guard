@@ -97,23 +97,32 @@ def run_case(spec: ExperimentSpec, case: CaseInput, client: httpx.Client,
                         }, timeout=spec.limits.timeout_seconds)
                         response.raise_for_status()
                         data = response.json()
-                        choice = data["choices"][0]
-                        answer = choice["message"]["content"] or ""
-                        tags["output"] = answer[:OUTPUT_TAG_CHARS]
-                        if len(answer) > OUTPUT_TAG_CHARS:
-                            tags["output_clipped"] = "true"
-                        if isinstance(choice.get("finish_reason"), str):
-                            # "length" means max_output_tokens cut the answer off.
-                            tags["finish_reason"] = choice["finish_reason"]
+                        # Usage first: a reply without an answer (all output tokens spent on
+                        # reasoning) is still billed, so its tokens must be recorded.
                         input_tokens, output_tokens = providers.usage_tokens(spec.provider, data.get("usage"))
                         if input_tokens is not None and output_tokens is not None:
                             call_usage = providers.usage_source(spec.provider)
                         else:
                             input_tokens = output_tokens = None
+                        choice = data["choices"][0]
+                        answer = (choice.get("message") or {}).get("content") or ""
+                        tags["output"] = answer[:OUTPUT_TAG_CHARS]
+                        if len(answer) > OUTPUT_TAG_CHARS:
+                            tags["output_clipped"] = "true"
+                        if isinstance(choice.get("finish_reason"), str):
+                            # "length" means max_output_tokens cut the answer off (possibly before
+                            # any text: reasoning models spend output tokens on thinking first).
+                            tags["finish_reason"] = choice["finish_reason"]
                         call_status = "ok"
                         error = None
+                    except httpx.HTTPStatusError as exc:
+                        error = f"model request failed: HTTP {exc.response.status_code}"
+                    except httpx.TimeoutException:
+                        error = f"model request failed: no reply within {spec.limits.timeout_seconds} s"
                     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
                         error = f"model request failed: {type(exc).__name__}"
+                    if error:
+                        tags["error"] = error[:200]
                     elapsed = Decimal(str(round((time.monotonic() - call_started) * 1000, 4)))
                     calls.append(Call(
                         call_id=str(uuid4()), step_id=model_step, provider=spec.provider,
@@ -251,7 +260,8 @@ def _live_entry(case: CaseExecution, prompt: str, pricing) -> dict:
             "score": case.quality_score,
             "correct": None if case.quality_score is None else case.quality_score >= SUCCESS_SCORE,
             "input_tokens": call.input_tokens if call else None, "output_tokens": call.output_tokens if call else None,
-            "cost_usd": cost, "latency_ms": case.latency_ms, "attempts": len(case.calls)}
+            "cost_usd": cost, "latency_ms": case.latency_ms, "attempts": len(case.calls),
+            "error": call.tags.get("error") if call else None}
 
 
 def execute_job(job_id: str, spec: ExperimentSpec) -> str:

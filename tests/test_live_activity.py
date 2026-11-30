@@ -67,6 +67,31 @@ class LiveJobTests(unittest.TestCase):
         self.assertIsNone([u["live"] for u in jobs.updates if "live" in u][-1]["current"])
 
 
+class ReasoningModelTests(unittest.TestCase):
+    """Reasoning models can spend the whole output budget thinking: no text, but billed tokens."""
+
+    def _run(self, reply):
+        import httpx
+        client = httpx.Client(transport=httpx.MockTransport(reply), base_url="http://model")
+        return runner.run_case(SPEC, SPEC.cases[0], client)
+
+    def test_an_empty_billed_answer_keeps_its_usage_and_is_marked_cut_off(self):
+        import httpx
+        case = self._run(lambda request: httpx.Response(200, json={
+            "choices": [{"index": 0, "message": {"role": "assistant"}, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 6, "completion_tokens": 32, "total_tokens": 38}}))
+        call = case.calls[0]
+        self.assertEqual((case.status, call.status, call.usage_source), ("ok", "ok", "provider"))
+        self.assertEqual((call.input_tokens, call.output_tokens, call.tags["finish_reason"]), (6, 32, "length"))
+        self.assertEqual(case.quality_score, 0)
+
+    def test_failed_calls_say_why(self):
+        import httpx
+        with patch("costguard.providers.time.sleep"):
+            case = self._run(lambda request: httpx.Response(429, json={"error": "quota"}))
+        self.assertEqual(case.calls[0].tags["error"], "model request failed: HTTP 429")
+
+
 class PageTests(unittest.TestCase):
     def setUp(self):
         for patcher in (patch.dict(os.environ, {"COSTGUARD_AUTH_PASSWORD": ""}),

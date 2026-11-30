@@ -35,10 +35,10 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const money=v=>v==null?'unknown':'$'+Number(v).toLocaleString(undefined,{maximumSignificantDigits:4});
 let renderedDone=-1, startedAt=null, tick=null;
-function verdict(d){if(d.status!=='ok')return '<span class="status fail">'+(d.status==='cancelled'?'stopped':'call failed')+'</span>';
+function verdict(d){if(d.status!=='ok')return '<span class="status fail">'+(d.status==='cancelled'?'stopped':'call failed')+'</span>'+(d.error?'<br><span class="help">'+esc(d.error)+'</span>':'');
   let t=d.correct===true?'<span class="status pass">correct</span>':d.correct===false?'<span class="status fail">wrong</span>':'<span class="muted">not scored</span>';
   if(d.score!=null)t+=' <span class="help">score '+Number(d.score)+'</span>';
-  if(d.finish_reason==='length')t+='<br><span class="status fail">cut off at the token limit</span>';
+  if(d.finish_reason==='length')t+='<br><span class="status fail">'+(d.answer?'cut off at the token limit':'no answer: the token limit ran out (reasoning models think before answering)')+'</span>';
   if(d.attempts>1)t+='<br><span class="help">'+d.attempts+' attempts</span>';return t;}
 function row(d){return '<tr><td><strong>'+esc(d.case_id)+'</strong><br><span class="help">'+esc(d.prompt)+'</span></td><td style="white-space:pre-wrap">'+(d.answer?esc(d.answer):'<span class="muted">(no answer)</span>')+'</td><td>'+verdict(d)+'</td><td class="help">'+(d.input_tokens!=null?d.input_tokens+' in · '+d.output_tokens+' out':'usage missing')+'<br>'+money(d.cost_usd)+(d.latency_ms!=null?' · '+Math.round(d.latency_ms)+' ms':'')+'</td></tr>';}
 function showNow(j){const now=$('now');const c=j.live&&j.live.current;
