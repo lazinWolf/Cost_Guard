@@ -3,10 +3,13 @@ package com.costguard.android.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.costguard.android.data.api.ApiClient
+import com.costguard.android.data.api.blocksFurtherCalls
+import com.costguard.android.data.api.toUserMessage
 import com.costguard.android.data.model.ComparisonSummary
 import com.costguard.android.data.model.PolicyAlert
 import com.costguard.android.data.model.TelemetryMetrics
 import com.costguard.android.data.model.TraceItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,27 +37,51 @@ class MainViewModel : ViewModel() {
     fun loadData() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
-            try {
-                val api = ApiClient.getService()
-                val health = try { api.getHealth().status } catch (e: Exception) { "offline" }
-                val metrics = try { api.getTelemetryMetrics() } catch (e: Exception) { TelemetryMetrics() }
-                val traces = try { api.getTraces(limit = 20).traces } catch (e: Exception) { emptyList() }
-                val alerts = try { api.getComparisons().mapNotNull(::toAlert) } catch (e: Exception) { emptyList() }
+            val api = ApiClient.getService()
 
-                _uiState.value = _uiState.value.copy(
-                    isLoading = false,
-                    serverStatus = health,
-                    metrics = metrics,
-                    traces = traces,
-                    alerts = alerts
-                )
+            // /health needs no credentials, so it tells "server down" apart from "sign-in needed".
+            val health = try {
+                api.getHealth().status
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    isLoading = false,
-                    serverStatus = "offline",
-                    errorMessage = e.localizedMessage ?: "Failed to connect to CostGuard backend"
-                )
+                "offline"
             }
+
+            var error: String? = null
+            var metrics: TelemetryMetrics? = null
+            var traces: List<TraceItem>? = null
+            var alerts: List<PolicyAlert>? = null
+
+            // Each endpoint may fail on its own (e.g. comparisons need the database), so keep going
+            // after ordinary errors. Stop on 401/403/429: retrying with the same credentials only
+            // burns the server's limited failed-sign-in attempts.
+            suspend fun <T> step(call: suspend () -> T): T? = try {
+                call()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (error == null) error = e.toUserMessage()
+                if (e.blocksFurtherCalls()) throw StopLoading
+                null
+            }
+
+            try {
+                metrics = step { api.getTelemetryMetrics() }
+                traces = step { api.getTraces(limit = 20).traces }
+                alerts = step { api.getComparisons().mapNotNull(::toAlert) }
+            } catch (e: StopLoading) {
+                // error already recorded
+            }
+
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                serverStatus = health,
+                metrics = metrics ?: _uiState.value.metrics,
+                traces = traces ?: _uiState.value.traces,
+                alerts = alerts ?: _uiState.value.alerts,
+                errorMessage = error
+            )
         }
     }
 
@@ -73,14 +100,21 @@ class MainViewModel : ViewModel() {
         else -> null
     }
 
-    fun updateServerUrl(url: String) {
-        try {
-            ApiClient.updateBaseUrl(url.trim())
-        } catch (e: IllegalArgumentException) {
-            // Retrofit rejects malformed base URLs; keep the previous server and say why.
-            _uiState.value = _uiState.value.copy(errorMessage = "Invalid server URL: ${e.localizedMessage}")
-            return
+    /** Saves URL + credentials and reconnects. Returns an error message if the URL is invalid. */
+    fun updateConnection(url: String, username: String, password: String): String? {
+        val problem = ApiClient.updateConnection(url, username, password)
+        if (problem == null) {
+            // Drop data from the previous server so it is not shown under the new one.
+            _uiState.value = _uiState.value.copy(
+                metrics = TelemetryMetrics(),
+                traces = emptyList(),
+                alerts = emptyList(),
+                selectedTrace = null
+            )
+            loadData()
         }
-        loadData()
+        return problem
     }
+
+    private object StopLoading : Exception()
 }
