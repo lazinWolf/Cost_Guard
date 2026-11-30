@@ -68,7 +68,8 @@ The UI follows the workflow: **Models** (connected providers, the analyst model)
 suite of questions against a model picked from a list, with its list price) → **Compare**
 (baseline vs candidate, pass/fail/inconclusive in plain words) → **Investigate** (an analyst
 model explains a regression and proposes a prompt you can run and compare in one click).
-**What-if prices** re-prices a measured run; **Traces** shows every model call from the web
+Paid work (runs, investigations and chat calls on real providers) is rate-limited, see
+`costguard/limits.py`; the simulator never is. **What-if prices** re-prices a measured run; **Traces** shows every model call from the web
 app and the runner (read from Jaeger).
 
 The app and runner call model providers directly (`costguard/providers.py`); enable one by
