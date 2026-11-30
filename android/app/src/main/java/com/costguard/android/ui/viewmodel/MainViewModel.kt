@@ -17,7 +17,8 @@ import kotlinx.coroutines.launch
 
 data class DashboardUiState(
     val isLoading: Boolean = false,
-    val metrics: TelemetryMetrics = TelemetryMetrics(),
+    /** Null until the server has answered: shown as "n/a", never as zeros. */
+    val metrics: TelemetryMetrics? = null,
     val traces: List<TraceItem> = emptyList(),
     val alerts: List<PolicyAlert> = emptyList(),
     val selectedTrace: TraceItem? = null,
@@ -106,7 +107,7 @@ class MainViewModel : ViewModel() {
         if (problem == null) {
             // Drop data from the previous server so it is not shown under the new one.
             _uiState.value = _uiState.value.copy(
-                metrics = TelemetryMetrics(),
+                metrics = null,
                 traces = emptyList(),
                 alerts = emptyList(),
                 selectedTrace = null

@@ -23,4 +23,4 @@ data class HealthResponse(
     @SerializedName("status") val status: String = "ok"
 )
 
-fun Double?.orNa(): String = this?.toString() ?: "n/a"
+fun Any?.orNa(): String = this?.toString() ?: "n/a"

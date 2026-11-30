@@ -108,15 +108,15 @@ fun DashboardScreen(
                 KpiCard(
                     modifier = Modifier.weight(1f),
                     title = "P95 Latency",
-                    value = state.metrics.p95LatencyMs.orNa(),
+                    value = state.metrics?.p95LatencyMs.orNa(),
                     unit = "ms",
-                    subtitle = "Mean: ${state.metrics.meanLatencyMs.orNa()} ms",
+                    subtitle = "Mean: ${state.metrics?.meanLatencyMs.orNa()} ms",
                     accentColor = ForestGreen
                 )
                 KpiCard(
                     modifier = Modifier.weight(1f),
                     title = "Streaming TTFT",
-                    value = state.metrics.avgTtftMs.orNa(),
+                    value = state.metrics?.avgTtftMs.orNa(),
                     unit = "ms",
                     subtitle = "Streamed calls only",
                     accentColor = AccentSky
@@ -127,18 +127,18 @@ fun DashboardScreen(
                 KpiCard(
                     modifier = Modifier.weight(1f),
                     title = "Throughput",
-                    value = state.metrics.tokensPerSecond.orNa(),
+                    value = state.metrics?.tokensPerSecond.orNa(),
                     unit = "tok/s",
-                    subtitle = "${state.metrics.totalTokens} total tokens",
+                    subtitle = "${state.metrics?.totalTokens.orNa()} total tokens",
                     accentColor = AccentPurple
                 )
                 KpiCard(
                     modifier = Modifier.weight(1f),
                     title = "Error Rate",
-                    value = state.metrics.errorRatePercent.orNa(),
+                    value = state.metrics?.errorRatePercent.orNa(),
                     unit = "%",
-                    subtitle = "${state.metrics.totalTraces} traces · ${state.metrics.simulatedLlmCalls} simulated calls",
-                    accentColor = if ((state.metrics.errorRatePercent ?: 0.0) > 0) AccentRose else ForestGreen
+                    subtitle = "${state.metrics?.totalTraces.orNa()} traces · ${state.metrics?.simulatedLlmCalls.orNa()} simulated calls",
+                    accentColor = if ((state.metrics?.errorRatePercent ?: 0.0) > 0) AccentRose else ForestGreen
                 )
             }
 
@@ -164,11 +164,11 @@ fun DashboardScreen(
                     ) {
                         Column {
                             Text("Total Spend", fontSize = 11.sp, color = Color.Gray)
-                            Text("$${String.format("%.5f", state.metrics.totalCostUsd)}", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ForestGreen)
+                            Text(state.metrics?.let { "$${String.format("%.5f", it.totalCostUsd)}" } ?: "n/a", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ForestGreen)
                         }
                         Column {
                             Text("Active Spans", fontSize = 11.sp, color = Color.Gray)
-                            Text("${state.metrics.totalSpans} OTel Spans", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = AccentPurple)
+                            Text("${state.metrics?.totalSpans.orNa()} OTel Spans", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = AccentPurple)
                         }
                         Column {
                             Text("Health", fontSize = 11.sp, color = Color.Gray)

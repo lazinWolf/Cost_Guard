@@ -52,6 +52,9 @@ fun TracesScreen(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (traces.isEmpty()) {
+                item { Text("No traces recorded on this server yet.", color = Color.Gray) }
+            }
             items(traces) { trace ->
                 TraceCard(trace = trace, onClick = { onTraceClick(trace.traceId) })
             }

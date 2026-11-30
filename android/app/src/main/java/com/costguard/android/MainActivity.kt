@@ -14,6 +14,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.navigation.NavController
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -43,28 +45,28 @@ class MainActivity : ComponentActivity() {
                             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                                 NavigationBarItem(
                                     selected = currentRoute == "dashboard",
-                                    onClick = { navController.navigate("dashboard") },
+                                    onClick = { navController.navigateToTab("dashboard") },
                                     icon = { Icon(Icons.Default.Dashboard, contentDescription = "Dashboard") },
                                     label = { Text("Dashboard") },
                                     colors = NavigationBarItemDefaults.colors(selectedIconColor = ForestGreen, indicatorColor = ForestGreen.copy(alpha = 0.15f))
                                 )
                                 NavigationBarItem(
                                     selected = currentRoute == "traces",
-                                    onClick = { navController.navigate("traces") },
+                                    onClick = { navController.navigateToTab("traces") },
                                     icon = { Icon(Icons.Default.Analytics, contentDescription = "Traces") },
                                     label = { Text("Traces") },
                                     colors = NavigationBarItemDefaults.colors(selectedIconColor = ForestGreen, indicatorColor = ForestGreen.copy(alpha = 0.15f))
                                 )
                                 NavigationBarItem(
                                     selected = currentRoute == "alerts",
-                                    onClick = { navController.navigate("alerts") },
+                                    onClick = { navController.navigateToTab("alerts") },
                                     icon = { Icon(Icons.Default.Notifications, contentDescription = "Alerts") },
                                     label = { Text("Alerts") },
                                     colors = NavigationBarItemDefaults.colors(selectedIconColor = ForestGreen, indicatorColor = ForestGreen.copy(alpha = 0.15f))
                                 )
                                 NavigationBarItem(
                                     selected = currentRoute == "settings",
-                                    onClick = { navController.navigate("settings") },
+                                    onClick = { navController.navigateToTab("settings") },
                                     icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
                                     label = { Text("Settings") },
                                     colors = NavigationBarItemDefaults.colors(selectedIconColor = ForestGreen, indicatorColor = ForestGreen.copy(alpha = 0.15f))
@@ -120,5 +122,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+}
+
+/** Bottom-bar tabs replace each other instead of piling up on the back stack. */
+private fun NavController.navigateToTab(route: String) {
+    navigate(route) {
+        popUpTo(graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
     }
 }
