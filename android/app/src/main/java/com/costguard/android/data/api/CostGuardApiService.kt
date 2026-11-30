@@ -6,9 +6,12 @@ import com.costguard.android.data.model.TelemetryMetrics
 import com.costguard.android.data.model.TraceItem
 import com.costguard.android.data.model.TracesResponse
 import retrofit2.http.GET
+import retrofit2.http.Headers
 import retrofit2.http.Path
 import retrofit2.http.Query
 
+// Ask for JSON explicitly: with sign-in on, the server redirects HTML-accepting GETs to /login.
+@Headers("Accept: application/json")
 interface CostGuardApiService {
 
     @GET("health")

@@ -26,7 +26,8 @@ fun DashboardScreen(
     state: DashboardUiState,
     onRefresh: () -> Unit,
     onNavigateToTraces: () -> Unit,
-    onNavigateToAlerts: () -> Unit
+    onNavigateToAlerts: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     Scaffold(
         topBar = {
@@ -67,9 +68,14 @@ fun DashboardScreen(
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFFFECEF)),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenSettings
                 ) {
-                    Text(message, modifier = Modifier.padding(14.dp), fontSize = 13.sp, color = AccentRose)
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text("Cannot load all data", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = AccentRose)
+                        Text(message, fontSize = 13.sp, color = Color(0xFF4A1521))
+                        Text("Tap to open Settings", fontSize = 11.sp, color = Color.Gray)
+                    }
                 }
             }
 
