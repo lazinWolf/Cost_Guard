@@ -143,15 +143,17 @@ def readiness():
 def gateway_status():
     from .investigation_worker import gateway_headers
     url = os.environ.get("GATEWAY_URL", "http://bifrost:8080")
+    # Only a deployment that publishes the gateway's UI sets this; never guess a URL (on a public
+    # deployment a localhost default would send visitors to their own machine).
+    settings_url = os.environ.get("BIFROST_PUBLIC_URL") or None
     try:
         with httpx.Client(timeout=3, headers=gateway_headers()) as client:
             response = client.get(f"{url}/v1/models")
             response.raise_for_status()
             models = response.json().get("data", [])
-        return {"status": "connected", "models": [m.get("id") for m in models],
-                "settings_url": os.environ.get("BIFROST_PUBLIC_URL", "http://localhost:8080")}
+        return {"status": "connected", "models": [m.get("id") for m in models], "settings_url": settings_url}
     except (httpx.HTTPError, ValueError):
-        return {"status": "unavailable", "models": [], "settings_url": os.environ.get("BIFROST_PUBLIC_URL", "http://localhost:8080")}
+        return {"status": "unavailable", "models": [], "settings_url": settings_url}
 
 
 @router.post("/suites")

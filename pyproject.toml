@@ -3,7 +3,7 @@
 [tool.ruff]
 target-version = "py312"
 line-length = 120
-extend-exclude = ["examples/rag_corpus", "android", "docs"]
+extend-exclude = ["examples/rag_corpus", "android", "docs", ".claude"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W"]
