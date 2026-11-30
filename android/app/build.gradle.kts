@@ -73,4 +73,12 @@ dependencies {
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
+
+    // Encrypted storage for the server password (Android Keystore-backed).
+    // 1.1.0 is the latest stable release; it needs compileSdk 34+ and AGP 8.1.1+.
+    implementation("androidx.security:security-crypto:1.1.0")
+
+    // JVM unit tests (./gradlew testDebugUnitTest)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

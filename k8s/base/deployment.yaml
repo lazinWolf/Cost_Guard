@@ -49,7 +49,9 @@ spec:
               drop: ["ALL"]
             seccompProfile:
               type: RuntimeDefault
-          command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+          # Pods are reached only through the Service/Ingress, so trust its X-Forwarded-Proto and
+          # build redirects with the scheme the visitor used (https behind the load balancer).
+          command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--forwarded-allow-ips=*"]
           ports:
             - containerPort: 8000
               name: http

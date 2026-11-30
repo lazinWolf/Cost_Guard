@@ -83,7 +83,8 @@ class MainActivity : ComponentActivity() {
                                 state = uiState,
                                 onRefresh = { viewModel.loadData() },
                                 onNavigateToTraces = { navController.navigate("traces") },
-                                onNavigateToAlerts = { navController.navigate("alerts") }
+                                onNavigateToAlerts = { navController.navigate("alerts") },
+                                onOpenSettings = { navController.navigate("settings") }
                             )
                         }
                         composable("traces") {
@@ -110,7 +111,8 @@ class MainActivity : ComponentActivity() {
                         }
                         composable("settings") {
                             SettingsScreen(
-                                onSaveUrl = { newUrl -> viewModel.updateServerUrl(newUrl) },
+                                state = uiState,
+                                onSave = { url, user, pass -> viewModel.updateConnection(url, user, pass) },
                                 onBack = { navController.popBackStack() }
                             )
                         }

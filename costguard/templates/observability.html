@@ -114,10 +114,12 @@
                   </div>
                 </div>
 
-                <!-- Latency Bar Visualization -->
-                <div style="width: 100%; height: 6px; background: #e5ece8; border-radius: 3px; margin: 0.4rem 0; overflow: hidden;">
-                  {% set width_pct = (s.latency_ms / (t.latency_ms + 1) * 100) %}
-                  <div style="height: 100%; width: {{ width_pct if width_pct <= 100 else 100 }}%; background: {% if s.kind == 'workflow' %}#176a50{% elif s.kind == 'retrieval' %}#0284c7{% elif s.kind == 'llm' %}#8b5cf6{% elif s.kind == 'evaluation' %}#f59e0b{% else %}#64748b{% endif %};"></div>
+                <!-- Waterfall bar: positioned by start offset, sized by duration, both clamped to the trace -->
+                {% set total_ms = [t.latency_ms, 1] | max %}
+                {% set offset_pct = [[(s.offset_ms or 0) / total_ms * 100, 0] | max, 100] | min %}
+                {% set width_pct = [[s.latency_ms / total_ms * 100, 0] | max, 100 - offset_pct] | min %}
+                <div style="width: 100%; height: 6px; background: #e5ece8; border-radius: 3px; margin: 0.4rem 0; overflow: hidden; position: relative;" title="starts +{{ s.offset_ms if s.offset_ms is not none else 'n/a' }} ms, lasts {{ s.latency_ms }} ms">
+                  <div style="height: 100%; margin-left: {{ offset_pct | round(2) }}%; width: {{ width_pct | round(2) }}%; min-width: 2px; background: {% if s.kind == 'workflow' %}#176a50{% elif s.kind == 'retrieval' %}#0284c7{% elif s.kind == 'llm' %}#8b5cf6{% elif s.kind == 'evaluation' %}#f59e0b{% else %}#64748b{% endif %};"></div>
                 </div>
 
                 <!-- Span Attributes Badge List -->
