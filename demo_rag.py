@@ -1,97 +1,91 @@
 """
-CostGuard Live RAG Demonstration Script
-AI DevOps (CSE 4011) - Intelligent Developer Tools
+CostGuard RAG demonstration: grounded Q&A, tracing, and a measured retrieval-depth gate.
 
-Demonstrates:
-1. LLMs Working: RAG-based Codebase & Policy Q&A with Live LLM Generation
-2. Observability: End-to-end Distributed Traces, Spans, TTFT & Token Telemetry
-3. Outcome Economics: Effective Cost per Successful Outcome (ECSO), Wasted Spend & CI/CD Gating
+1. Ask the RAG bot two questions (retrieval + LLM call, traced).
+2. Show the tracer's aggregate telemetry.
+3. Run the same 6-question suite at top_k=2 and top_k=8, record both as execution
+   artifacts and gate the change on ECSO. All figures below are measured in this run.
+
+Offline (default) the "model" is CostGuard's labelled simulator with illustrative prices. To use
+a real model, name it; keys and OLLAMA_BASE_URL are read from .env:
+
+    python demo_rag.py --provider ollama --model qwen3.5:4b-q4_K_M --pricing examples/pricing_live.json
+    python demo_rag.py --provider groq --pricing examples/pricing_live.json --max-tokens 1024
 """
 
-import sys
-from costguard.rag_qa import CostGuardRAGBot, profile_rag_devops_workload
+import argparse
+
 from costguard.observability import tracer
+from costguard.models import PricingCatalog
+from costguard.rag_qa import RAG_PRICING, CostGuardRAGBot, profile_rag_devops_workload
+
+
+def fmt(value, spec=".8f"):
+    return "n/a" if value is None else format(value, spec)
+
 
 def main():
+    from costguard.config import load_env
+    load_env()
+    parser = argparse.ArgumentParser(description="RAG Q&A and a measured top_k gate")
+    parser.add_argument("--provider", default="simulator")
+    parser.add_argument("--model")
+    parser.add_argument("--pricing", help="pricing catalog JSON (default: simulator prices)")
+    parser.add_argument("--max-tokens", type=int, default=512)
+    parser.add_argument("--timeout", type=float, default=60, help="seconds per model call")
+    parser.add_argument("--evaluator", choices=["retrieval-hit", "answer-keywords"])
+    args = parser.parse_args()
+    pricing = PricingCatalog.model_validate_json(open(args.pricing).read()) if args.pricing else RAG_PRICING
+    llm = {"provider": args.provider, "max_tokens": args.max_tokens, "timeout": args.timeout,
+           "allow_simulator_fallback": False}
+    if args.model:
+        llm["model"] = args.model
     print("=" * 76)
-    print("  CostGuard: Live LLM Execution, Observability & Outcome Economics Demo")
-    print("  Subject: AI DevOps (CSE 4011) - Intelligent Development Tools")
+    print("  CostGuard: RAG Q&A, tracing and a measured ECSO gate")
     print("=" * 76)
-    print()
 
-    # Part 1: Real LLM Working with Grounded RAG & Observability
-    print("[1] LLMs WORKING: RAG-BASED CODEBASE & POLICY Q&A BOT")
-    print("    Live synthesis using CostGuard Unified LLM Engine & Semantic Retrieval:")
+    print("\n[1] RAG Q&A")
     bot = CostGuardRAGBot()
+    for question in ("How does CostGuard gate economic regressions in CI/CD pipelines?",
+                     "What are the valid step kinds in execution traces?"):
+        res = bot.ask(question, top_k=2, **llm)
+        t = res["llm_telemetry"]
+        label = " (simulated)" if t["simulated"] else ""
+        print(f"\n  Q: {question}")
+        print(f"     retrieved {res['retrieved_chunks']} chunks (~{res['retrieved_tokens']} tokens) "
+              f"from {', '.join(res['sources'])}")
+        print(f"     model {t['provider']}/{t['model']}{label}: {t['prompt_tokens']} in / "
+              f"{t['completion_tokens']} out tokens, {t['latency_ms']} ms, TTFT {t['ttft_ms'] or 'n/a (not streamed)'}")
+        print(f"     answer: {res['answer'] or '(empty: ' + t['finish_reason'] + ')'}")
+        if t["reasoning_tokens"] or t["reasoning"]:
+            print(f"     reasoning: {t['reasoning_tokens'] or 'unreported'} tokens (kept out of the answer)")
 
-    questions = [
-        "How does CostGuard gate economic regressions in CI/CD pipelines?",
-        "What are the valid step kinds in execution traces?",
-    ]
+    print("\n[2] Tracer telemetry")
+    m = tracer.get_metrics()
+    print(f"  traces {m['total_traces']} | p95 {m['p95_latency_ms']} ms | mean {m['mean_latency_ms']} ms | "
+          f"simulated LLM calls {m['simulated_llm_calls']} | spans {m['spans_by_kind']}")
 
-    for q in questions:
-        print(f"\n[?] Developer Question: '{q}'")
-        res = bot.ask(q, top_k=2)
-        telemetry = res.get("llm_telemetry", {})
-
-        print(f"    - Retrieved Context:   {res['retrieved_chunks']} chunks ({res['retrieved_tokens']} tokens) from {', '.join(res['sources'])}")
-        print(f"    - LLM Provider/Model:  {telemetry.get('provider', 'unified')}/{telemetry.get('model', 'gpt-4o-mini')}")
-        print(f"    - LLM Generated Text:  \n      \"{res['answer']}\"")
-        print(f"    - Observability Trace: trace_id={res.get('trace_id')} (Latency: {telemetry.get('latency_ms')}ms | TTFT: {telemetry.get('ttft_ms')}ms)")
-
-    # Part 2: Observability Telemetry Overview
-    print("\n" + "=" * 76)
-    print("[2] DISTRIBUTED OBSERVABILITY & TRACE TELEMETRY (OpenTelemetry Spans):")
-    metrics = tracer.get_metrics()
-    print(f"    - Total Active Traces:     {metrics['total_traces']}")
-    print(f"    - P95 Latency:             {metrics['p95_latency_ms']} ms (Mean: {metrics['mean_latency_ms']} ms)")
-    print(f"    - Time to First Token:     {metrics['avg_ttft_ms']} ms (Streaming TTFT)")
-    print(f"    - Token Throughput:        {metrics['tokens_per_second']} tokens/second")
-    print(f"    - Spans Distribution:      {metrics['spans_by_kind']}")
-    print("=" * 76)
-
-    # Part 3: Outcome Economics & Context Inflation Profiling
-    print("\n[3] ECONOMICS OF SUCCESSFUL OUTCOMES (AI DevOps CI/CD Experiment):")
-    print("    Scenario: Developer expands top-k retrieved chunks from k=2 to k=8")
-    print("              to improve retrieval recall in a Pull Request.")
-    print("=" * 76)
-
-    profile = profile_rag_devops_workload()
-    rep = profile["report"]
-    out = rep.outcome_economics
-
-    print("\n  QUANTITATIVE UNIT ECONOMICS EVALUATION RESULTS:")
-    print("  ----------------------------------------------------------------------------")
-    print(f"  Metric                             Baseline (k=2)  Candidate (k=8) Delta (%)")
-    print("  ----------------------------------------------------------------------------")
-    print(f"  Input Context Tokens               600 tokens      2400 tokens     +300.0%")
-    print(f"  Raw Cost per Request ($)           ${rep.cost_per_request_usd.baseline:<14.5f} ${rep.cost_per_request_usd.candidate:<14.5f} +{rep.cost_per_request_usd.delta_percent:.1f}%")
-    print(f"  Mean Latency (ms)                  {rep.mean_latency_ms.baseline:<14.1f}  {rep.mean_latency_ms.candidate:<14.1f}  +{rep.mean_latency_ms.delta_percent:.1f}%")
-    print(f"  Retrieval Quality Score            0.85            0.88            +3.5%")
+    print("\n[3] Retrieval depth change: top_k=2 (baseline) -> top_k=8 (candidate)")
+    profile = profile_rag_devops_workload(pricing=pricing, evaluator=args.evaluator, **llm)
+    report, base, cand = profile["report"], profile["baseline"], profile["candidate"]
+    e, out = report.economic, report.outcome_economics
+    tokens = [sum(c.calls[0].input_tokens or 0 for c in a.cases) / len(a.cases) for a in (base, cand)]
+    print(f"  cases per side           {len(base.cases)} (evaluator: {base.cases[0].evaluator})")
+    print(f"  mean input tokens        {tokens[0]:.0f} -> {tokens[1]:.0f}")
+    if e:
+        print(f"  cost per request         ${fmt(e.cost_per_request_usd.baseline)} -> "
+              f"${fmt(e.cost_per_request_usd.candidate)} ({e.cost_per_request_usd.delta_percent}%)")
     if out:
-        print(f"  Cost / Successful Task (ECSO) ($)  ${out.baseline.cost_per_successful_task_usd:<14.5f} ${out.candidate.cost_per_successful_task_usd:<14.5f} +{out.cost_per_successful_task.delta_percent or 0:.1f}%")
-        print(f"  Task Success Rate (%)              {out.baseline.success_rate_percent}%         {out.candidate.success_rate_percent}%         +{out.success_rate.delta_percent or 0:.1f}%")
-        print(f"  Wasted Spend (Failed Tasks)        ${out.baseline.wasted_spend_usd:<14.5f} ${out.candidate.wasted_spend_usd:<14.5f} {out.candidate.wasted_spend_percent}%")
-    print(f"  Monthly Spend (250k req)           ${rep.monthly_projection.cost_usd.baseline:<14.2f} ${rep.monthly_projection.cost_usd.candidate:<14.2f} +${rep.monthly_projection.cost_usd.delta:.2f}/mo")
-    print("  ----------------------------------------------------------------------------")
-
-    if out:
-        print(f"\n[+] UNIT ECONOMICS SUMMARY:\n    \"{out.summary}\"")
-
-    print("\n[+] CI/CD REGRESSION GATE DECISION FOR RAG PR:")
-    if rep.policy.status == "fail":
-        print("    >>> STATUS: [ BLOCKED / FAILED ] (Exit Code 1)")
-        for v in rep.policy.violations:
-            print(f"    >>> POLICY VIOLATION: {v}")
-    else:
-        print("    >>> STATUS: [ PASSED ] (Exit Code 0)")
-
-    print("\n[+] AI DEVOPS CONCLUSION:")
-    print("    - A minor +3.5% quality bump caused an alarming +134% cost explosion.")
-    print("    - Outcome Economics verified: Cost per Successful Task doubled!")
-    print("    - CostGuard successfully blocked the bloated PR before deployment!")
-    print("\n[OK] Demonstration Complete.")
+        print(f"  task success rate        {out.baseline.success_rate_percent}% -> {out.candidate.success_rate_percent}%")
+        print(f"  ECSO (cost per success)  ${fmt(out.baseline.cost_per_successful_task_usd)} -> "
+              f"${fmt(out.candidate.cost_per_successful_task_usd)}")
+        print(f"  summary                  {out.summary}")
+    print(f"\n  GATE: {report.status.upper()} (CLI exit code "
+          f"{ {'pass': 0, 'fail': 1}.get(report.status, 2) })")
+    for item in report.policy.violations + report.policy.unknowns + report.reasons:
+        print(f"   - {item}")
     print("=" * 76)
+
 
 if __name__ == "__main__":
     main()

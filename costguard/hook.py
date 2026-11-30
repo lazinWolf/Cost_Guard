@@ -27,19 +27,27 @@ class CaseRecorder:
                     usage_source: Literal["provider", "gateway"] = "provider") -> str:
         """Record usage from an actual OpenAI-compatible chat response."""
         usage = response.get("usage") or {}
-        input_tokens = usage.get("prompt_tokens")
-        output_tokens = usage.get("completion_tokens")
-        observed = (type(input_tokens) is int and type(output_tokens) is int
+        return self.record_call(provider=provider, model=model,
+                                input_tokens=usage.get("prompt_tokens"),
+                                output_tokens=usage.get("completion_tokens"),
+                                latency_ms=latency_ms, attempt=attempt, usage_source=usage_source)
+
+    def record_call(self, *, provider: str, model: str, input_tokens: Any, output_tokens: Any,
+                    latency_ms: Decimal, attempt: int = 1,
+                    usage_source: Literal["provider", "gateway", "missing"] = "provider",
+                    status: Literal["ok", "error"] = "ok", parent_step_id: str | None = None) -> str:
+        """Record one model call. Usage counts that are not non-negative ints become missing."""
+        observed = (usage_source != "missing" and type(input_tokens) is int and type(output_tokens) is int
                     and input_tokens >= 0 and output_tokens >= 0)
         step_id = f"model-{len(self.calls) + 1}"
-        self.steps.append(Step(step_id=step_id, kind="model", name=model,
-                               latency_ms=latency_ms))
+        self.steps.append(Step(step_id=step_id, parent_step_id=parent_step_id, kind="model",
+                               name=model, status=status, latency_ms=latency_ms))
         self.calls.append(Call(
             call_id=str(uuid4()), step_id=step_id, provider=provider, model=model,
             input_tokens=input_tokens if observed else None,
             output_tokens=output_tokens if observed else None,
             usage_source=usage_source if observed else "missing",
-            status="ok", latency_ms=latency_ms, attempt=attempt,
+            status=status, latency_ms=latency_ms, attempt=attempt,
         ))
         return step_id
 
@@ -56,6 +64,11 @@ class CaseRecorder:
         self.charges.append(Charge(name=name, amount_usd=amount_usd, source=source))
 
     def score(self, value: Decimal, evaluator: str) -> None:
+        value = Decimal(str(value))
+        if not Decimal("0") <= value <= Decimal("1"):
+            raise ValueError("quality score must be between 0 and 1")
+        if not evaluator:
+            raise ValueError("a quality score needs an evaluator identifier")
         self.quality_score = value
         self.evaluator = evaluator
 

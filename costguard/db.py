@@ -3,13 +3,16 @@
 import hashlib
 import json
 import os
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, create_engine, select, text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, load_only, mapped_column
 
 from .execution import ExecutionArtifact, ExperimentSpec
@@ -32,11 +35,13 @@ def _init_engine(url: str):
 engine = _init_engine(database_url())
 
 # High-speed in-memory query cache & DB circuit-breaker
-_query_cache: dict[str, tuple[float, any]] = {}
+_query_cache: dict[str, tuple[float, Any]] = {}
 _CACHE_TTL_SECONDS: float = 3.0
 _last_db_check: float = 0.0
 _is_db_online: bool = True
 _DB_RECHECK_INTERVAL: float = 5.0
+_DB_ONLINE_RECHECK_INTERVAL: float = 2.0
+_probe_lock = threading.Lock()
 
 
 def get_cached(key: str):
@@ -49,7 +54,7 @@ def get_cached(key: str):
     return None
 
 
-def set_cached(key: str, val: any):
+def set_cached(key: str, val: Any):
     _query_cache[key] = (time.time(), val)
 
 
@@ -57,21 +62,32 @@ def invalidate_query_cache():
     _query_cache.clear()
 
 
-def is_db_online() -> bool:
+def _mark(online: bool) -> bool:
     global _last_db_check, _is_db_online
-    now = time.time()
-    if not _is_db_online and (now - _last_db_check) < _DB_RECHECK_INTERVAL:
-        return False
+    _is_db_online = online
+    _last_db_check = time.time()  # after the probe: a slow failed connect must not reopen the check at once
+    return online
+
+
+def is_db_online() -> bool:
+    """Circuit breaker: probe at most every few seconds, by one thread at a time.
+
+    While Postgres is down, callers get False immediately instead of each waiting on a connect.
+    """
+    interval = _DB_RECHECK_INTERVAL if not _is_db_online else _DB_ONLINE_RECHECK_INTERVAL
+    if time.time() - _last_db_check < interval:
+        return _is_db_online
+    if not _probe_lock.acquire(blocking=False):
+        return _is_db_online  # another thread is probing; use the last known state
     try:
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-        _is_db_online = True
-        _last_db_check = now
-        return True
-    except Exception:
-        _is_db_online = False
-        _last_db_check = now
-        return False
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+        except Exception:
+            return _mark(False)
+        return _mark(True)
+    finally:
+        _probe_lock.release()
 
 
 class Base(DeclarativeBase):
@@ -143,13 +159,21 @@ class InvestigationRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
 
 
+class DatabaseUnavailable(RuntimeError):
+    """Raised without waiting on a connection while the circuit breaker reports Postgres down."""
+
+
 @contextmanager
 def session_scope():
     if not is_db_online():
-        raise RuntimeError("Database connection is currently unavailable")
-    with Session(engine) as session:
-        with session.begin():
-            yield session
+        raise DatabaseUnavailable("Database connection is currently unavailable")
+    try:
+        with Session(engine) as session:
+            with session.begin():
+                yield session
+    except OperationalError:
+        _mark(False)  # connection lost mid-request: open the breaker for everyone else
+        raise
 
 
 def ready() -> bool:
@@ -337,7 +361,9 @@ def list_jobs(limit: int = 50) -> list[dict]:
 def claim_job() -> tuple[str, ExperimentSpec] | None:
     now = datetime.now(timezone.utc)
     with session_scope() as session:
-        expired = session.scalars(select(JobRow).where(JobRow.state == "running", JobRow.lease_until < now)).all()
+        # Locked rows are being heartbeated right now; skip them rather than race the renewal.
+        expired = session.scalars(select(JobRow).where(JobRow.state == "running", JobRow.lease_until < now)
+                                  .with_for_update(skip_locked=True)).all()
         for row in expired:
             row.state = "interrupted"
             row.error = "Runner lease expired; paid calls are not replayed automatically"
@@ -360,11 +386,14 @@ def update_job(job_id: str, *, progress: int | None = None, state: str | None = 
             raise ValueError("job not found")
         if progress is not None:
             row.progress = progress
-        if state is not None:
+        # Only a running job changes state: cancelled, interrupted and finished jobs stay as they
+        # are, so a runner that lost its lease or missed a cancellation cannot overwrite them.
+        transition_allowed = row.state == "running"
+        if state is not None and transition_allowed:
             row.state = state
         if artifact_id is not None:
             row.artifact_id = artifact_id
-        if error is not None:
+        if error is not None and (state is None or transition_allowed):
             row.error = error
         if row.state == "running":
             row.lease_until = datetime.now(timezone.utc) + timedelta(seconds=60)
@@ -471,7 +500,8 @@ def claim_investigation() -> str | None:
     now = datetime.now(timezone.utc)
     with session_scope() as session:
         expired = session.scalars(select(InvestigationRow).where(
-            InvestigationRow.state == "running", InvestigationRow.lease_until < now)).all()
+            InvestigationRow.state == "running", InvestigationRow.lease_until < now)
+            .with_for_update(skip_locked=True)).all()
         for row in expired:
             row.state = "interrupted"
             row.error = "Runner lease expired; analyst calls are not replayed automatically"

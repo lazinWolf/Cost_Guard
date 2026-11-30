@@ -1,0 +1,43 @@
+# Google Kubernetes Engine: the base behind a Google Cloud external HTTP load balancer on a
+# reserved global static IP named "costguard-ip".
+#
+# Deploy with scripts/gke-deploy.sh, not `kubectl apply -k` directly: the script substitutes the
+# image from Artifact Registry and creates the database Secret with a random password on the first
+# deploy (the base placeholder Secret is removed here so it can never overwrite the real one).
+#
+# No model gateway is deployed: comparisons, gates, artifacts, the UI, API, CLI and traces work;
+# runner experiments need GATEWAY_URL pointed at a configured OpenAI-compatible gateway.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: costguard
+resources:
+  - namespace.yaml
+  - ../../base
+patches:
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: costguard-db
+  - target:
+      kind: Ingress
+      name: costguard-ingress
+    patch: |-
+      - op: remove
+        path: /spec/ingressClassName
+      - op: remove
+        path: /spec/rules/0/host
+      - op: replace
+        path: /metadata/annotations
+        value:
+          kubernetes.io/ingress.class: gce
+          kubernetes.io/ingress.global-static-ip-name: costguard-ip
+  - target:
+      kind: Service
+      name: costguard-service
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'

@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 from math import ceil
+from typing import TypeVar
 
 from pydantic import Field
 
@@ -20,6 +21,9 @@ from .models import (
     Workload,
     WorkloadRun,
 )
+
+
+T = TypeVar("T")
 
 
 class ComparisonDetails(Schema):
@@ -132,6 +136,7 @@ def compare_artifacts(
     p95_cost = None
     p95_latency = None
     contributors: list[str] = []
+    scoring_reasons: list[str] = []
     comparable = not any(
         [baseline.suite_id != candidate.suite_id,
          {case.case_id for case in baseline.cases} != {case.case_id for case in candidate.cases},
@@ -145,6 +150,29 @@ def compare_artifacts(
         paired_quality = {
             case.case_id: case.evaluator for case in baseline.cases
         }
+        scored = {
+            case.case_id: case.evaluator if case.quality_score is not None else None
+            for case in baseline.cases
+        }
+        mismatched = one_sided = 0
+        for case in candidate.cases:
+            base_eval = scored.get(case.case_id)
+            cand_eval = case.evaluator if case.quality_score is not None else None
+            if base_eval and cand_eval and base_eval != cand_eval:
+                mismatched += 1
+            elif bool(base_eval) != bool(cand_eval):
+                one_sided += 1
+        if mismatched:
+            scoring_reasons.append(
+                f"{mismatched} candidate cases were scored by a different evaluator than the baseline"
+            )
+        if one_sided:
+            message = f"{one_sided} cases are scored on one side only"
+            if policy is not None and policy.unscored_tasks == "success":
+                reasons.append(message + "; the policy counts unscored cases as successes")
+            else:
+                scoring_reasons.append(message)
+        reasons.extend(scoring_reasons)
         baseline_workload = Workload(
             name=baseline.name,
             runs=[_to_workload_run(case, paired_quality.get(case.case_id), pricing) for case in baseline.cases],
@@ -160,7 +188,8 @@ def compare_artifacts(
             policy=economic_policy,
             monthly_requests=monthly_requests,
         ))
-        p95_cost = _compare(_p95(baseline_costs), _p95(candidate_costs), Decimal("0.00000001"))
+        p95_cost = _compare(_p95(_observed(baseline_costs)), _p95(_observed(candidate_costs)),
+                            Decimal("0.00000001"))
         p95_latency = _compare(
             _p95([case.latency_ms for case in baseline.cases]),
             _p95([case.latency_ms for case in candidate.cases]),
@@ -182,7 +211,8 @@ def compare_artifacts(
         status = "inconclusive"
     else:
         violations = list(economic.policy.violations)
-        unknowns = list(economic.policy.unknowns)
+        # Outcomes measured differently on each side cannot be compared, whatever the policy limits.
+        unknowns = scoring_reasons + [u for u in economic.policy.unknowns if u not in scoring_reasons]
         if policy is not None:
             for field, (label, getter) in BEHAVIOR_LIMITS.items():
                 limit = getattr(policy, field)
@@ -191,7 +221,7 @@ def compare_artifacts(
                 observed = sum((Decimal(getter(case)) for case in candidate.cases), Decimal("0")) / len(candidate.cases)
                 if observed > limit:
                     violations.append(f"candidate {label} {observed} exceeds {limit}")
-        evaluated = policy is not None and any(value is not None for value in policy.model_dump().values())
+        evaluated = policy is not None and policy.has_limits()
         policy_result = PolicyResult(
             status="fail" if violations else "inconclusive" if unknowns else "pass" if evaluated else "not_evaluated",
             violations=violations,
@@ -223,6 +253,17 @@ def compare_artifacts(
     )
 
 
+def _observed_one(value: T | None) -> T:
+    # Only comparable evidence reaches here: missing usage and unpriced models were ruled out.
+    if value is None:
+        raise ValueError("incomplete evidence passed the completeness check")
+    return value
+
+
+def _observed(values: list[T | None]) -> list[T]:
+    return [_observed_one(value) for value in values]
+
+
 def _to_workload_run(case: CaseExecution, evaluator: str | None, pricing: PricingCatalog) -> WorkloadRun:
     quality = case.quality_score if case.evaluator and case.evaluator == evaluator else None
     return WorkloadRun(
@@ -230,8 +271,8 @@ def _to_workload_run(case: CaseExecution, evaluator: str | None, pricing: Pricin
         calls=[ModelCall(
             provider=call.provider,
             model=call.model,
-            input_tokens=call.input_tokens,
-            output_tokens=call.output_tokens,
+            input_tokens=_observed_one(call.input_tokens),
+            output_tokens=_observed_one(call.output_tokens),
         ) for call in case.calls],
         latency_ms=case.latency_ms,
         quality_score=quality,

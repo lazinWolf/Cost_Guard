@@ -1,0 +1,111 @@
+name: CostGuard PR gate
+
+# Measures the repository's RAG workload (costguard.workload.json) at the base commit and at the
+# pull request head, then gates the change with the ECSO engine. Policy and pricing are read from
+# the base commit, so a pull request cannot relax the limits it is judged by.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out pull request head
+        uses: actions/checkout@v4
+        with:
+          path: head
+
+      - name: Check out base commit
+        uses: actions/checkout@v4
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: head/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r head/requirements.txt
+
+      - name: Measure base and head
+        id: measure
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # Skip only while bootstrapping: a base commit that predates the workload file has
+          # nothing to compare against. Any other measurement failure fails the check.
+          if [ ! -f base/costguard.workload.json ]; then
+            echo "baseline=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::The base commit has no costguard.workload.json; the gate is skipped for this PR."
+          else
+            (cd base && python -m costguard measure --name base --output ../baseline.json)
+            echo "baseline=true" >> "$GITHUB_OUTPUT"
+          fi
+          (cd head && python -m costguard measure --name "head ${HEAD_SHA::7}" --output ../candidate.json)
+          for f in policy pricing; do
+            if [ -f "base/examples/$f.json" ]; then cp "base/examples/$f.json" "$f.json"
+            else cp "head/examples/$f.json" "$f.json"; echo "::warning::examples/$f.json taken from the PR head (absent at base)."; fi
+          done
+
+      - name: Gate
+        id: gate
+        if: steps.measure.outputs.baseline == 'true'
+        run: |
+          # The verdict comes from the base commit's engine, so a PR cannot change how it is judged.
+          # (The PR's own code still produces its measurement: this guards against honest
+          # regressions, not a hostile PR; branch protection and review cover that.)
+          set +e
+          (cd base && python -m costguard gate --baseline ../baseline.json --candidate ../candidate.json \
+            --pricing ../pricing.json --policy ../policy.json --monthly-requests 250000 \
+            --json-output ../report.json --markdown-output ../report.md)
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          [ -f report.md ] && cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment on pull request
+        # Fork PRs get a read-only token; the job summary still carries the report.
+        if: >-
+          always() && steps.gate.outputs.exit_code != '' && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- costguard-gate -->';
+            const body = `${marker}\n${fs.readFileSync('report.md', 'utf8')}\n<sub>Commit ${'${{ github.event.pull_request.head.sha }}'.slice(0, 7)} · exit code ${{ steps.gate.outputs.exit_code }} (0 pass, 1 fail, 2 inconclusive)</sub>`;
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const existing = comments.find(c => c.body && c.body.startsWith(marker));
+            if (existing) await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number, body });
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: costguard-gate
+          path: |
+            baseline.json
+            candidate.json
+            report.json
+            report.md
+          if-no-files-found: ignore
+
+      - name: Enforce verdict
+        if: steps.gate.outputs.exit_code != ''
+        run: |
+          case "${{ steps.gate.outputs.exit_code }}" in
+            0) echo "CostGuard gate passed." ;;
+            1) echo "::error::CostGuard gate failed: the change regresses cost per successful outcome beyond policy."; exit 1 ;;
+            *) echo "::error::CostGuard gate is inconclusive: the evidence cannot support a verdict."; exit 1 ;;
+          esac

@@ -1,0 +1,5 @@
+{
+  "max_cost_increase_percent": 25,
+  "max_ecso_increase_percent": 20,
+  "min_candidate_task_success_rate_percent": 80
+}

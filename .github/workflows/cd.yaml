@@ -1,0 +1,68 @@
+name: Deploy to GKE
+
+# Continuous deployment: every push to main (after merge) builds the image, pushes it to Artifact
+# Registry, deploys k8s/overlays/gke with scripts/gke-deploy.sh and smoke-tests the rollout.
+#
+# Keyless: GitHub's OIDC token is exchanged through Workload Identity Federation for the
+# github-deployer service account. The provider only accepts this repository's main branch.
+# Configuration lives in repository variables (not secrets; none of these are credentials):
+#   GCP_PROJECT, GCP_REGION, GKE_CLUSTER, GKE_ZONE, WIF_PROVIDER, WIF_SERVICE_ACCOUNT
+# Without them (e.g. in a fork) the job is skipped.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-gke
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: vars.WIF_PROVIDER != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: gke
+      url: ${{ steps.deploy.outputs.url }}
+    env:
+      IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT }}/costguard/costguard:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push the image
+        run: |
+          gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      - uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ vars.GKE_CLUSTER }}
+          location: ${{ vars.GKE_ZONE }}
+
+      - name: Deploy and smoke-test
+        id: deploy
+        run: |
+          scripts/gke-deploy.sh | tee deploy.log
+          echo "url=$(sed -n 's/^Public URL: //p' deploy.log)" >> "$GITHUB_OUTPUT"
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl -n costguard get pods -o wide || true
+          kubectl -n costguard get events --sort-by=.lastTimestamp | tail -40 || true
+          for d in costguard-api costguard-runner postgres; do
+            echo "::group::logs $d"; kubectl -n costguard logs "deployment/$d" --all-containers --tail=100 || true; echo "::endgroup::"
+          done

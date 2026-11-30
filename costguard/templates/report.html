@@ -2,8 +2,8 @@
 {% block content %}{% set r=saved.report %}<h1>Economic comparison</h1><p>Report <code>{{saved.id}}</code> · <span class="status {{r.status}}">{{r.status}}</span></p>
 <p><a class="button" href="/investigations?report_id={{saved.id}}">Investigate this comparison</a></p>
 {% if r.reasons %}<div class="notice"><strong>Evidence notes</strong><ul>{% for reason in r.reasons %}<li>{{reason}}</li>{% endfor %}</ul></div>{% endif %}
-{% if r.economic %}{% set e=r.economic %}<div class="grid"><div class="card"><h2>Cost / request</h2><div class="metric">${{e.cost_per_request_usd.candidate|money}}</div><p>Before ${{e.cost_per_request_usd.baseline|money}} · Change {{e.cost_per_request_usd.delta_percent}}%</p></div>
-<div class="card"><h2>Mean latency</h2><div class="metric">{{e.mean_latency_ms.candidate}} ms</div><p>Change {{e.mean_latency_ms.delta_percent}}%</p></div><div class="card"><h2>Quality</h2><div class="metric">{{e.quality_score.candidate if e.quality_score else 'Unknown'}}</div><p>{{e.quality_cases_compared}} scored pairs</p></div>
+{% if r.economic %}{% set e=r.economic %}<div class="grid"><div class="card"><h2>Cost / request</h2><div class="metric">${{e.cost_per_request_usd.candidate|money}}</div><p>Before ${{e.cost_per_request_usd.baseline|money}} · Change {{ e.cost_per_request_usd.delta_percent|pct }}</p></div>
+<div class="card"><h2>Mean latency</h2><div class="metric">{{e.mean_latency_ms.candidate}} ms</div><p>Change {{ e.mean_latency_ms.delta_percent|pct }}</p></div><div class="card"><h2>Quality</h2><div class="metric">{{e.quality_score.candidate if e.quality_score else 'Unknown'}}</div><p>{{e.quality_cases_compared}} scored pairs</p></div>
 {% if e.monthly_projection %}<div class="card"><h2>Projected monthly</h2><div class="metric">${{e.monthly_projection.cost_usd.candidate|money}}</div><p>Change ${{e.monthly_projection.cost_usd.delta|money}}</p></div>{% endif %}</div>{% endif %}
 {% set out = r.outcome_economics or (r.economic.outcome_economics if r.economic else none) %}
 {% if out %}
@@ -13,8 +13,8 @@
   <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-top: 1rem;">
     <div style="background: white; border: 1px solid #d8e2dc; border-radius: 8px; padding: 0.8rem;">
       <span class="muted" style="font-size: 0.85rem; text-transform: uppercase;">Cost / Successful Task (ECSO)</span>
-      <div style="font-size: 1.4rem; font-weight: 700; color: #102e29; margin-top: 0.3rem;">${{ out.candidate.cost_per_successful_task_usd|money }}</div>
-      <p class="muted" style="font-size: 0.85rem; margin: 0.2rem 0 0;">Before ${{ out.baseline.cost_per_successful_task_usd|money }} · Change {{ out.cost_per_successful_task.delta_percent }}%</p>
+      <div style="font-size: 1.4rem; font-weight: 700; color: #102e29; margin-top: 0.3rem;">{{ ('$' ~ (out.candidate.cost_per_successful_task_usd|money)) if out.candidate.cost_per_successful_task_usd is not none else 'Undefined (no successes)' }}</div>
+      <p class="muted" style="font-size: 0.85rem; margin: 0.2rem 0 0;">Before {{ ('$' ~ (out.baseline.cost_per_successful_task_usd|money)) if out.baseline.cost_per_successful_task_usd is not none else 'undefined' }} · Change {{ out.cost_per_successful_task.delta_percent|pct if out.cost_per_successful_task else 'n/a' }}</p>
     </div>
     <div style="background: white; border: 1px solid #d8e2dc; border-radius: 8px; padding: 0.8rem;">
       <span class="muted" style="font-size: 0.85rem; text-transform: uppercase;">Task Success Rate</span>

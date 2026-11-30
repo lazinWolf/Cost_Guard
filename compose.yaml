@@ -27,6 +27,9 @@ services:
       BIFROST_PUBLIC_URL: http://localhost:8080
       BIFROST_VIRTUAL_KEY: ${BIFROST_VIRTUAL_KEY:-}
       COSTGUARD_DEMO: ${COSTGUARD_DEMO:-0}
+      # Traces go to the Collector (profiles demo/otel); unset to disable the push.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT-http://otel-collector:4318}
+      OTEL_SERVICE_NAME: costguard
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -73,6 +76,22 @@ services:
     image: costguard:prototype
     command: ["uvicorn", "demo.mock_provider:app", "--host", "0.0.0.0", "--port", "9000"]
     profiles: ["demo"]
+
+  # OpenTelemetry: app -> Collector (OTLP/HTTP) -> Jaeger. Same pipeline as Kubernetes.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.123.0
+    profiles: ["otel", "demo"]
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./k8s/base/otel-collector-config.yaml:/etc/otelcol/config.yaml:ro
+    depends_on:
+      - jaeger
+
+  jaeger:
+    image: jaegertracing/jaeger:2.5.0
+    profiles: ["otel", "demo"]
+    ports:
+      - "127.0.0.1:16686:16686"   # trace UI
 
 volumes:
   postgres_data:

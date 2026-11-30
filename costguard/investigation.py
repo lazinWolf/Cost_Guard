@@ -2,7 +2,7 @@
 
 import json
 from decimal import Decimal
-from typing import Callable
+from typing import Any, Callable
 
 import httpx
 from pydantic import Field, ValidationError
@@ -114,7 +114,7 @@ class EvidenceTools:
     def inspect_case(self, case_id: str) -> dict:
         from .models import PricingCatalog
         prices = PricingCatalog.model_validate(self.saved["request"]["pricing"])
-        result = {"evidence_ref": f"case:{case_id}"}
+        result: dict[str, Any] = {"evidence_ref": f"case:{case_id}"}
         for side, artifact in (("baseline", self.baseline), ("candidate", self.candidate)):
             case = next((item for item in artifact.cases if item.case_id == case_id), None)
             if case is None:
@@ -141,9 +141,9 @@ class EvidenceTools:
             raise ValueError("Imported evidence has no executable source experiment")
         if self.proposal is not None:
             raise ValueError("One prompt experiment may be proposed per investigation")
-        spec = self.source.model_dump(mode="json")
-        spec.update(name="Investigation candidate", system_prompt=proposal.system_prompt)
-        spec = ExperimentSpec.model_validate(spec)
+        payload = self.source.model_dump(mode="json")
+        payload.update(name="Investigation candidate", system_prompt=proposal.system_prompt)
+        spec = ExperimentSpec.model_validate(payload)
         if spec.system_prompt == self.source.system_prompt:
             raise ValueError("Proposed prompt is unchanged")
         self.proposal = {"spec": spec.model_dump(mode="json"), "rationale": proposal.rationale}
@@ -185,13 +185,14 @@ def investigate(question: str, settings: AnalystSettings, tools: EvidenceTools,
                 client: httpx.Client, progress: Callable = lambda result: None,
                 should_continue: Callable = lambda: True) -> dict:
     """Calls are not retried. Persist receipts before interpreting responses."""
-    result = {"prompt_version": PROMPT_VERSION, "calls": [], "events": [],
-              "cost_usd": "0", "known_cost_usd": "0", "cost_known": True,
-              "conclusion": None, "proposal": None}
-    messages = [{"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": question}]
+    result: dict[str, Any] = {"prompt_version": PROMPT_VERSION, "calls": [], "events": [],
+                              "cost_usd": "0", "known_cost_usd": "0", "cost_known": True,
+                              "conclusion": None, "proposal": None}
+    messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT},
+                                      {"role": "user", "content": question}]
     spent = Decimal("0")
-    state, error = "interrupted", "Model-call limit reached before a valid conclusion"
+    state = "interrupted"
+    error: str | None = "Model-call limit reached before a valid conclusion"
     for _ in range(settings.max_calls):
         if not should_continue():
             state, error = "cancelled", "Investigation cancelled"
@@ -235,9 +236,10 @@ def investigate(question: str, settings: AnalystSettings, tools: EvidenceTools,
             usage = {}
         input_tokens, output_tokens = usage.get("prompt_tokens"), usage.get("completion_tokens")
         known = all(type(value) is int and value >= 0 for value in (input_tokens, output_tokens))
-        amount = ((Decimal(input_tokens) * settings.input_per_million_usd
-                   + Decimal(output_tokens) * settings.output_per_million_usd) / 1000000) if known else None
+        amount: Decimal | None = None
         if known:
+            amount = (Decimal(input_tokens) * settings.input_per_million_usd
+                      + Decimal(output_tokens) * settings.output_per_million_usd) / 1000000
             spent += amount
         result["calls"][-1] = {"status": "ok", "input_tokens": input_tokens if known else None,
                                "output_tokens": output_tokens if known else None,

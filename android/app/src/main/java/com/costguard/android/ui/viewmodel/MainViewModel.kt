@@ -3,6 +3,7 @@ package com.costguard.android.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.costguard.android.data.api.ApiClient
+import com.costguard.android.data.model.ComparisonSummary
 import com.costguard.android.data.model.PolicyAlert
 import com.costguard.android.data.model.TelemetryMetrics
 import com.costguard.android.data.model.TraceItem
@@ -28,7 +29,6 @@ class MainViewModel : ViewModel() {
 
     init {
         loadData()
-        seedSampleAlerts()
     }
 
     fun loadData() {
@@ -38,13 +38,15 @@ class MainViewModel : ViewModel() {
                 val api = ApiClient.getService()
                 val health = try { api.getHealth().status } catch (e: Exception) { "offline" }
                 val metrics = try { api.getTelemetryMetrics() } catch (e: Exception) { TelemetryMetrics() }
-                val traces = try { api.getTraces(limit = 20) } catch (e: Exception) { emptyList() }
+                val traces = try { api.getTraces(limit = 20).traces } catch (e: Exception) { emptyList() }
+                val alerts = try { api.getComparisons().mapNotNull(::toAlert) } catch (e: Exception) { emptyList() }
 
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
                     serverStatus = health,
                     metrics = metrics,
-                    traces = traces
+                    traces = traces,
+                    alerts = alerts
                 )
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
@@ -61,30 +63,24 @@ class MainViewModel : ViewModel() {
         _uiState.value = _uiState.value.copy(selectedTrace = found)
     }
 
-    private fun seedSampleAlerts() {
-        val alerts = listOf(
-            PolicyAlert(
-                title = "Policy Regression Gate Blocked",
-                prNumber = "PR #42",
-                severity = "CRITICAL",
-                message = "Candidate prompt inflation increased effective cost per task by 134.3%, breaching policy limit (<=25%).",
-                deltaCostPercent = 134.3,
-                timestamp = "10 mins ago"
-            ),
-            PolicyAlert(
-                title = "Streaming TTFT Warning",
-                prNumber = "PR #39",
-                severity = "WARNING",
-                message = "Time to first token increased by 35ms in RAG retrieval step.",
-                deltaCostPercent = 12.0,
-                timestamp = "1 hour ago"
-            )
-        )
-        _uiState.value = _uiState.value.copy(alerts = alerts)
+    private fun toAlert(c: ComparisonSummary): PolicyAlert? = when (c.status) {
+        "fail" -> PolicyAlert("Gate failed: change blocked", "Report ${c.id.take(8)}", "CRITICAL",
+            "Candidate ${c.candidateId.take(8)} breaches the policy against baseline ${c.baselineId.take(8)}.",
+            c.createdAt.take(16).replace('T', ' '))
+        "inconclusive" -> PolicyAlert("Gate inconclusive: evidence incomplete", "Report ${c.id.take(8)}", "WARNING",
+            "The evidence for candidate ${c.candidateId.take(8)} cannot support a verdict (missing usage, failures or unscored cases).",
+            c.createdAt.take(16).replace('T', ' '))
+        else -> null
     }
 
     fun updateServerUrl(url: String) {
-        ApiClient.updateBaseUrl(url)
+        try {
+            ApiClient.updateBaseUrl(url.trim())
+        } catch (e: IllegalArgumentException) {
+            // Retrofit rejects malformed base URLs; keep the previous server and say why.
+            _uiState.value = _uiState.value.copy(errorMessage = "Invalid server URL: ${e.localizedMessage}")
+            return
+        }
         loadData()
     }
 }

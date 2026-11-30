@@ -1,0 +1,17 @@
+# Base manifests. Overlays (k8s/overlays/*) add environment-specific pieces. See README.md.
+# Resources carry no namespace: an overlay sets it (k8s/overlays/kind), or  kubectl apply -k k8s/base -n NS
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - secret.yaml
+  - configmap.yaml
+  - postgres.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - otel-collector.yaml
+  - jaeger.yaml
+configMapGenerator:
+  - name: otel-collector-config
+    files:
+      - otel-collector-config.yaml

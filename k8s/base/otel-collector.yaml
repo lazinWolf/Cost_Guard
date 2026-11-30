@@ -1,47 +1,9 @@
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: otel-collector-config
-  namespace: costguard
-data:
-  otel-collector-config.yaml: |
-    receivers:
-      otlp:
-        protocols:
-          grpc:
-            endpoint: 0.0.0.0:4317
-          http:
-            endpoint: 0.0.0.0:4318
-    processors:
-      batch:
-        timeout: 1s
-        send_batch_size: 256
-      memory_limiter:
-        check_interval: 1s
-        limit_percentage: 75
-        spike_limit_percentage: 20
-    exporters:
-      logging:
-        verbosity: normal
-      prometheus:
-        endpoint: 0.0.0.0:8889
-        namespace: "costguard"
-    service:
-      pipelines:
-        traces:
-          receivers: [otlp]
-          processors: [memory_limiter, batch]
-          exporters: [logging]
-        metrics:
-          receivers: [otlp]
-          processors: [memory_limiter, batch]
-          exporters: [logging, prometheus]
----
+# OpenTelemetry Collector: receives CostGuard's OTLP traces and forwards them to Jaeger.
+# Its pipeline is k8s/base/otel-collector-config.yaml (generated into a ConfigMap by kustomize).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: otel-collector
-  namespace: costguard
 spec:
   replicas: 1
   selector:
@@ -54,10 +16,21 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.95.0
+          image: otel/opentelemetry-collector-contrib:0.123.0
           command:
             - "/otelcol-contrib"
             - "--config=/etc/otelcol/otel-collector-config.yaml"
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 13133
           resources:
             limits:
               cpu: "500m"
@@ -73,8 +46,8 @@ spec:
               containerPort: 4317
             - name: otlp-http
               containerPort: 4318
-            - name: metrics
-              containerPort: 8889
+            - name: health
+              containerPort: 13133
       volumes:
         - name: config
           configMap:
@@ -84,7 +57,6 @@ apiVersion: v1
 kind: Service
 metadata:
   name: otel-collector
-  namespace: costguard
 spec:
   type: ClusterIP
   selector:
@@ -96,6 +68,3 @@ spec:
     - name: otlp-http
       port: 4318
       targetPort: 4318
-    - name: metrics
-      port: 8889
-      targetPort: 8889

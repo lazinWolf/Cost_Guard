@@ -34,7 +34,8 @@ def bootstrap():
 
         existing = client.get(f"{base}/api/providers/costguard-mock/keys")
         existing.raise_for_status()
-        names = {key.get("name") for key in existing.json().get("keys", [])}
+        # Bifrost returns {"keys": null} when a provider has no keys yet.
+        names = {key.get("name") for key in (existing.json().get("keys") or [])}
         for name, model in (("costguard-mock-key", "echo"), ("costguard-analyst-key", "analyst")):
             if name in names:
                 continue

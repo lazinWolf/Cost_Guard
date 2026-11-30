@@ -1,10 +1,12 @@
 """Sequential experiment runner. Network calls are never replayed after a lost lease."""
 
 import json
+import socket
 import os
 import threading
 import time
 from decimal import Decimal
+from typing import Literal
 from uuid import uuid4
 
 import httpx
@@ -34,7 +36,7 @@ def run_case(spec: ExperimentSpec, case, client: httpx.Client,
             error = "tool or step limit prevents this workload"
         else:
             steps.append(Step(step_id="tool-1", kind="tool", name="word_count",
-                              latency_ms=0, tags={"words": str(len(case.prompt.split()))}))
+                              latency_ms=Decimal("0"), tags={"words": str(len(case.prompt.split()))}))
     if error is None:
         text = case.prompt
         if spec.kind == "tool_loop":
@@ -43,15 +45,16 @@ def run_case(spec: ExperimentSpec, case, client: httpx.Client,
             error = "cancelled"
         else:
             model_step = "model-1"
-            steps.append(Step(step_id=model_step, kind="model", name=spec.model, latency_ms=0))
+            steps.append(Step(step_id=model_step, kind="model", name=spec.model, latency_ms=Decimal("0")))
             for attempt in range(1, spec.limits.max_attempts + 1):
                 if not should_continue():
                     error = "cancelled"
                     break
                 call_started = time.monotonic()
-                usage_source = "missing"
-                input_tokens = output_tokens = None
-                status = "error"
+                usage_source: Literal["gateway", "missing"] = "missing"
+                input_tokens: int | None = None
+                output_tokens: int | None = None
+                call_status: Literal["ok", "error"] = "error"
                 try:
                     response = client.post(
                         "/v1/chat/completions",
@@ -70,7 +73,7 @@ def run_case(spec: ExperimentSpec, case, client: httpx.Client,
                         input_tokens = usage["prompt_tokens"]
                         output_tokens = usage["completion_tokens"]
                         usage_source = "gateway"
-                    status = "ok"
+                    call_status = "ok"
                     error = None
                 except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
                     error = f"model request failed: {type(exc).__name__}"
@@ -79,14 +82,15 @@ def run_case(spec: ExperimentSpec, case, client: httpx.Client,
                     call_id=str(uuid4()), step_id=model_step, provider=spec.provider,
                     model=spec.model, input_tokens=input_tokens,
                     output_tokens=output_tokens, usage_source=usage_source,
-                    status=status, latency_ms=elapsed, attempt=attempt,
+                    status=call_status, latency_ms=elapsed, attempt=attempt,
                 ))
-                if status == "ok":
+                if call_status == "ok":
                     break
             steps[-1].latency_ms = sum((call.latency_ms for call in calls), Decimal("0"))
             steps[-1].status = "ok" if error is None else "error"
     quality, evaluator = _quality(answer, case.expected_text) if error is None else (None, None)
-    status = "cancelled" if error == "cancelled" else "error" if error else "ok"
+    status: Literal["ok", "error", "cancelled"] = (
+        "cancelled" if error == "cancelled" else "error" if error else "ok")
     return CaseExecution(
         case_id=case.case_id, status=status,
         latency_ms=Decimal(str(round((time.monotonic() - started) * 1000, 4))),
@@ -96,16 +100,19 @@ def run_case(spec: ExperimentSpec, case, client: httpx.Client,
 
 
 def execute_job(job_id: str, spec: ExperimentSpec, gateway_url: str | None = None) -> str:
-    url = gateway_url or os.environ.get("GATEWAY_URL", "http://bifrost:8080")
+    url = gateway_url or os.environ.get("GATEWAY_URL") or "http://bifrost:8080"
     cases: list[CaseExecution] = []
     spent = Decimal("0")
     heartbeat_stop = threading.Event()
 
     def heartbeat():
         while not heartbeat_stop.wait(15):
-            if (db.get_job(job_id) or {}).get("state") != "running":
-                break
-            db.update_job(job_id)
+            try:
+                if (db.get_job(job_id) or {}).get("state") != "running":
+                    break
+                db.update_job(job_id)
+            except Exception as exc:  # a database blip must not silently end the lease renewal
+                print(json.dumps({"event": "heartbeat_error", "job_id": job_id, "type": type(exc).__name__}), flush=True)
 
     heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
     heartbeat_thread.start()
@@ -157,20 +164,31 @@ def execute_job(job_id: str, spec: ExperimentSpec, gateway_url: str | None = Non
     return job_id
 
 
+def _log(event: str, **fields) -> None:
+    print(json.dumps({"event": event, "runner": socket.gethostname(), **fields}), flush=True)
+
+
 def work_forever() -> None:
     while True:
         try:
             claimed = db.claim_job()
             if claimed:
                 job_id, spec = claimed
+                _log("job_started", job_id=job_id, cases=len(spec.cases))
+                started = time.monotonic()
                 try:
                     execute_job(job_id, spec)
                 except Exception as exc:
                     db.update_job(job_id, state="failed", error=f"runner error: {type(exc).__name__}")
+                job = db.get_job(job_id) or {}
+                _log("job_finished", job_id=job_id, state=job.get("state"),
+                     seconds=round(time.monotonic() - started, 2))
                 continue
             investigation_id = db.claim_investigation()
             if investigation_id:
+                _log("investigation_started", investigation_id=investigation_id)
                 execute_investigation(investigation_id)
+                _log("investigation_finished", investigation_id=investigation_id)
                 continue
         except Exception as exc:
             print(json.dumps({"event": "runner_error", "type": type(exc).__name__}), flush=True)

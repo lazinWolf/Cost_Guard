@@ -51,6 +51,9 @@ fun PolicyAlertsScreen(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (alerts.isEmpty()) {
+                item { Text("No failed or inconclusive gate verdicts saved.", color = Color.Gray) }
+            }
             items(alerts) { alert ->
                 AlertCard(alert = alert)
             }
@@ -83,7 +86,7 @@ fun AlertCard(alert: PolicyAlert) {
                         tint = badgeColor,
                         modifier = Modifier.size(18.dp)
                     )
-                    Text(alert.prNumber, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = DarkForest)
+                    Text(alert.reference, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = DarkForest)
                 }
                 Box(
                     modifier = Modifier
@@ -102,7 +105,7 @@ fun AlertCard(alert: PolicyAlert) {
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    text = "Delta Cost: +${alert.deltaCostPercent}%",
+                    text = "See the report in the web UI",
                     fontWeight = FontWeight.Bold,
                     color = AccentRose,
                     fontSize = 12.sp

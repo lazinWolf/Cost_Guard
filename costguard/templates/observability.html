@@ -16,26 +16,26 @@
 <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));">
   <div class="card" style="border-top: 4px solid #176a50;">
     <h2 style="font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; color: #586a66; margin: 0 0 0.5rem;">P95 Latency</h2>
-    <div class="metric" style="color: #102e29;">{{ metrics.p95_latency_ms }} <span style="font-size: 1rem; font-weight: normal; color: #586a66;">ms</span></div>
-    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">Mean: {{ metrics.mean_latency_ms }} ms · P50: {{ metrics.p50_latency_ms }} ms</p>
+    <div class="metric" style="color: #102e29;">{{ metrics.p95_latency_ms if metrics.p95_latency_ms is not none else "n/a" }} <span style="font-size: 1rem; font-weight: normal; color: #586a66;">ms</span></div>
+    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">{% if metrics.total_traces %}Mean: {{ metrics.mean_latency_ms }} ms · P50: {{ metrics.p50_latency_ms }} ms{% else %}No traces yet{% endif %}</p>
   </div>
 
   <div class="card" style="border-top: 4px solid #0284c7;">
     <h2 style="font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; color: #586a66; margin: 0 0 0.5rem;">Time to First Token (TTFT)</h2>
-    <div class="metric" style="color: #0369a1;">{{ metrics.avg_ttft_ms }} <span style="font-size: 1rem; font-weight: normal; color: #586a66;">ms</span></div>
-    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">Streaming response latency average</p>
+    <div class="metric" style="color: #0369a1;">{{ metrics.avg_ttft_ms if metrics.avg_ttft_ms is not none else "n/a" }} <span style="font-size: 1rem; font-weight: normal; color: #586a66;">ms</span></div>
+    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">Average over streamed real-model calls only</p>
   </div>
 
   <div class="card" style="border-top: 4px solid #8b5cf6;">
     <h2 style="font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; color: #586a66; margin: 0 0 0.5rem;">Token Throughput</h2>
-    <div class="metric" style="color: #6d28d9;">{{ metrics.tokens_per_second }} <span style="font-size: 1rem; font-weight: normal; color: #586a66;">tok/s</span></div>
-    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">{{ metrics.total_tokens }} total tokens processed</p>
+    <div class="metric" style="color: #6d28d9;">{{ metrics.tokens_per_second if metrics.tokens_per_second is not none else "n/a" }} <span style="font-size: 1rem; font-weight: normal; color: #586a66;">tok/s</span></div>
+    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">Real-model output tokens per second of generation · {{ metrics.total_tokens }} tokens in all ({{ metrics.simulated_llm_calls }} simulated calls)</p>
   </div>
 
-  <div class="card" style="border-top: 4px solid {% if metrics.error_rate_percent > 0 %}#e11d48{% else %}#16a34a{% endif %};">
-    <h2 style="font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; color: #586a66; margin: 0 0 0.5rem;">Error / Regression Rate</h2>
-    <div class="metric" style="color: {% if metrics.error_rate_percent > 0 %}#be123c{% else %}#15803d{% endif %};">{{ metrics.error_rate_percent }}%</div>
-    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">{{ metrics.total_traces }} active traces ({{ metrics.total_spans }} spans)</p>
+  <div class="card" style="border-top: 4px solid {% if metrics.error_rate_percent %}#e11d48{% else %}#16a34a{% endif %};">
+    <h2 style="font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; color: #586a66; margin: 0 0 0.5rem;">Error Rate</h2>
+    <div class="metric" style="color: {% if metrics.error_rate_percent %}#be123c{% else %}#15803d{% endif %};">{{ "%s%%"|format(metrics.error_rate_percent) if metrics.error_rate_percent is not none else "n/a" }}</div>
+    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">{{ metrics.total_traces }} traces ({{ metrics.total_spans }} spans){% if metrics.synthetic_traces %} · {{ metrics.synthetic_traces }} synthetic demo traces{% endif %}</p>
   </div>
 </div>
 
@@ -44,6 +44,16 @@
   <h2>Live LLM Execution & Trace Generator</h2>
   <p class="muted" style="margin-top: 0.2rem;">Send a query through the CostGuard unified LLM engine to trigger live inference, RAG retrieval, and immediate trace generation.</p>
   <div style="display: flex; gap: 0.75rem; margin-top: 1rem; flex-wrap: wrap;">
+    <select id="provider-input" title="Model provider. Real providers use your API keys and quota.">
+      <option value="simulator" selected>simulator (offline, no quota)</option>
+      <option value="ollama">ollama</option>
+      <option value="groq">groq</option>
+      <option value="gemini">gemini</option>
+      <option value="openrouter">openrouter</option>
+      <option value="openai">openai</option>
+      <option value="gateway">gateway</option>
+    </select>
+    <input id="model-input" type="text" placeholder="model (provider default)" title="Model ID; blank uses the provider's default (for Ollama, name an installed model)" style="width: 220px;">
     <input id="prompt-input" type="text" placeholder="Ask a question (e.g., 'How does CostGuard gate CI/CD regressions?' or 'What are valid step kinds?')" value="How does CostGuard gate regressions in CI/CD?" style="flex: 1; min-width: 280px;">
     <button onclick="runLiveLLM()" id="run-llm-btn" style="min-width: 140px;">Execute LLM Call</button>
   </div>
@@ -79,7 +89,7 @@
         {% for t in traces %}
         <tr style="cursor: pointer;" onclick="toggleWaterfall('{{ t.trace_id }}')">
           <td><code style="font-weight: 600; color: #165e4b;">{{ t.trace_id }}</code></td>
-          <td><strong>{{ t.name }}</strong></td>
+          <td><strong>{{ t.name }}</strong>{% if t.metadata and t.metadata.synthetic %} <span class="muted" style="font-size: 0.75rem;">(synthetic demo)</span>{% endif %}</td>
           <td><span class="status {{ t.status }}">{{ t.status.upper() }}</span></td>
           <td>{{ t.span_count }} spans</td>
           <td><strong>{{ t.latency_ms }} ms</strong></td>
@@ -166,6 +176,8 @@ async function runLiveLLM() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        provider: document.getElementById('provider-input').value,
+        model: document.getElementById('model-input').value.trim() || null,
         messages: [
           { role: 'system', content: 'You are CostGuard AI Assistant for AI DevOps and economic observability.' },
           { role: 'user', content: question }
@@ -174,13 +186,15 @@ async function runLiveLLM() {
     });
 
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Inference error');
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail) || 'Inference error');
 
     outBox.style.display = 'block';
-    badge.textContent = `Provider: ${data.provider} · Model: ${data.model}`;
-    stats.textContent = `${data.latency_ms}ms · ${data.total_tokens} tokens (TTFT: ${data.ttft_ms}ms) · Trace: ${data.trace_id}`;
+    badge.textContent = `Provider: ${data.provider} · Model: ${data.model}${data.simulated ? ' (simulated)' : ''}`;
+    const na = (v, unit = '') => (v === null || v === undefined) ? 'n/a' : `${v}${unit}`;
+    stats.textContent = `${na(data.latency_ms, ' ms')} · ${na(data.total_tokens)} tokens · TTFT ${na(data.ttft_ms, ' ms')} · Trace: ${data.trace_id}`;
     outText.textContent = data.content;
   } catch (err) {
+    outBox.style.display = 'none';
     alert('Execution error: ' + err.message);
   } finally {
     btn.disabled = false;

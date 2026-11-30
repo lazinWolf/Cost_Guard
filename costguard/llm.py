@@ -1,7 +1,21 @@
 """
-CostGuard Unified LLM Engine.
-Provides multi-provider LLM execution (OpenAI, Gemini, Anthropic, Groq, Ollama, Gateway)
-with intelligent contextual fallback simulation and full Observability telemetry.
+CostGuard LLM client: one interface over OpenAI-compatible providers, with honest evidence.
+
+Every response says where its numbers came from:
+- token counts are the provider's own `usage` (usage_source="provider"), or missing;
+- cost comes from a PricingCatalog, or is None when the model is unpriced;
+- TTFT is measured only on streamed calls (time to the first generated token, answer or reasoning);
+- reasoning models' hidden reasoning is kept apart from the answer (`reasoning`), and an answer
+  cut off by the token limit is flagged (`truncated`), so an empty reply never looks like success;
+- the offline simulator is a labelled provider ("simulator"), never presented as a live model.
+
+Free tiers are rate limited: calls are paced per provider (COSTGUARD_MIN_INTERVAL_<PROVIDER>
+seconds, with conservative defaults) and HTTP 429/503 are retried with Retry-After. Those retries
+are reported on the response (`rate_limit_retries`) but are not workload retries in an artifact.
+
+Passing a `hook.CaseRecorder` records each call into an ExecutionArtifact case, so the same
+calls can be compared and gated by the economic engine.
+Anthropic models are reached through the gateway (GATEWAY_URL, e.g. Bifrost) or OpenRouter.
 """
 
 from __future__ import annotations
@@ -9,14 +23,43 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
-from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
-from uuid import uuid4
+from dataclasses import asdict, dataclass
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, Dict, Final, List, Literal, Optional, Sequence, get_args
 
 import httpx
 
+from .models import ModelCall, PricingCatalog
 from .observability import tracer
+
+if TYPE_CHECKING:
+    from .hook import CaseRecorder
+
+SIMULATOR: Final = "simulator"
+PROVIDERS = {
+    # name: (base URL, API-key env vars in order of preference)
+    "openai": ("https://api.openai.com/v1", ("OPENAI_API_KEY",)),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", ("GEMINI_API_KEY", "GOOGLE_API_KEY")),
+    "groq": ("https://api.groq.com/openai/v1", ("GROQ_API_KEY",)),
+    "openrouter": ("https://openrouter.ai/api/v1", ("OPENROUTER_API_KEY",)),
+}
+ProviderName = Literal["openai", "gemini", "groq", "openrouter", "ollama", "gateway", "simulator"]
+DEFAULT_MODELS = {"openai": "gpt-4o-mini", "gemini": "gemini-3.5-flash-lite", "groq": "openai/gpt-oss-20b",
+                  "openrouter": "nvidia/nemotron-3.5-lightning:free", "ollama": "llama3", "gateway": "gpt-4o-mini",
+                  SIMULATOR: "offline-simulator"}
+assert set(get_args(ProviderName)) == set(DEFAULT_MODELS), "ProviderName must list every provider"
+# Seconds between calls per provider; free tiers allow roughly 30 (Groq), 10-15 (Gemini) and
+# 20 (OpenRouter) requests per minute. Override with COSTGUARD_MIN_INTERVAL_<PROVIDER>.
+DEFAULT_MIN_INTERVAL = {"groq": 2.5, "gemini": 6.5, "openrouter": 3.5}
+RETRY_STATUSES = {429, 503}
+MAX_RATE_LIMIT_RETRIES = 4
+MAX_RETRY_WAIT_S = 60.0
+
+
+class LLMError(RuntimeError):
+    """A provider call failed and simulator fallback was not allowed."""
 
 
 @dataclass
@@ -30,314 +73,336 @@ class LLMResponse:
     content: str
     model: str
     provider: str
-    prompt_tokens: int
-    completion_tokens: int
-    total_tokens: int
+    prompt_tokens: Optional[int]
+    completion_tokens: Optional[int]
+    total_tokens: Optional[int]
     latency_ms: float
-    ttft_ms: float
-    cost_usd: float
+    ttft_ms: Optional[float]
+    cost_usd: Optional[float]
+    usage_source: str  # "provider" | "missing"
+    simulated: bool
+    requested_provider: Optional[str] = None
+    fallback_reason: Optional[str] = None
     finish_reason: str = "stop"
+    reasoning: Optional[str] = None          # hidden reasoning text, if the provider returns it
+    reasoning_tokens: Optional[int] = None   # part of completion_tokens, if reported
+    truncated: bool = False                  # stopped by max_tokens
+    rate_limit_retries: int = 0
     trace_id: Optional[str] = None
     span_id: Optional[str] = None
 
+    @property
+    def answered(self) -> bool:
+        """True when the model produced answer text (not only reasoning)."""
+        return bool(self.content.strip())
+
     def to_dict(self) -> Dict[str, Any]:
-        return {
-            "content": self.content,
-            "model": self.model,
-            "provider": self.provider,
-            "prompt_tokens": self.prompt_tokens,
-            "completion_tokens": self.completion_tokens,
-            "total_tokens": self.total_tokens,
-            "latency_ms": self.latency_ms,
-            "ttft_ms": self.ttft_ms,
-            "cost_usd": self.cost_usd,
-            "finish_reason": self.finish_reason,
-            "trace_id": self.trace_id,
-            "span_id": self.span_id,
-        }
+        return {**asdict(self), "answered": self.answered}
 
 
-class IntelligentOfflineSimulator:
-    """
-    Intelligent built-in fallback LLM that generates grounded, authentic responses
-    based on the provided prompt and context chunks without requiring paid API keys.
-    """
+@dataclass
+class _ProviderResult:
+    content: str
+    prompt_tokens: Optional[int]
+    completion_tokens: Optional[int]
+    ttft_ms: Optional[float]
+    finish_reason: str = "stop"
+    reasoning: Optional[str] = None
+    reasoning_tokens: Optional[int] = None
+    retries: int = 0
 
-    def generate(self, messages: List[LLMMessage], model: str) -> str:
-        sys_prompt = " ".join([m.content for m in messages if m.role == "system"])
-        user_prompt = " ".join([m.content for m in messages if m.role == "user"])
-        combined = (sys_prompt + "\n" + user_prompt).lower()
 
-        # 1. RAG Codebase Q&A: CI/CD regression gating
-        if "ci/cd" in combined or "gate" in combined or "regression" in combined:
-            return (
-                "CostGuard enforces pre-deployment economic regression gates in CI/CD through its policy engine. "
-                "It executes baseline and candidate workloads against identical case suites, calculates delta cost "
-                "using verified pricing catalogs, and halts the build (exit code 1) if cost increase exceeds configured "
-                "thresholds (e.g. `max_cost_increase_percent: 25%`) or if effective cost per successful outcome regresses."
-            )
+class _RetryableHTTPError(Exception):
+    def __init__(self, status: int, wait: float):
+        super().__init__(f"HTTP {status}")
+        self.status, self.wait = status, wait
 
-        # 2. RAG Codebase Q&A: Step kinds
-        if "step kind" in combined or "execution trace" in combined or "step_id" in combined:
-            return (
-                "Valid step kinds in CostGuard execution traces are explicitly defined as `model`, `tool`, "
-                "`retrieval`, and `agent` (see `costguard/execution.py`). Each step records parent linkage, "
-                "latency in milliseconds, execution status (`ok`, `error`, `skipped`), and domain tags."
-            )
 
-        # 3. Autonomous Economic Investigator / Diagnosis
-        if "investigat" in combined or "hotspot" in combined or "root cause" in combined:
-            return (
-                "### CostGuard Economic Investigator Diagnosis\n"
-                "1. **Root Cause Analysis**: The candidate branch introduces a +500 token expansion in input context.\n"
-                "2. **Attribution**: System prompt boilerplate and bloated retrieval (k=8 chunks) drove a 134% cost increase.\n"
-                "3. **Outcome Economics**: Effective Cost per Successful Outcome (ECSO) surged from $0.0210 to $0.0492/task "
-                "with only a negligible +3.5% quality bump.\n"
-                "4. **Recommendation**: Prune redundant few-shot examples and cap retrieval at top_k=2 chunks."
-            )
+def _sim_tokens(text: str) -> int:
+    """The simulator's own tokenizer: about 4 tokens per 3 words. Exact for the simulator."""
+    return max(len(text.split()) * 4 // 3, 1)
 
-        # 4. PR Review Bot Simulation
-        if "pull request" in combined or "pr #" in combined or "review" in combined:
-            return (
-                "### Automated CI/CD Economic Review\n"
-                "- **Policy Gate Status**: FAILED (Merge Blocked)\n"
-                "- **Regression Detected**: Candidate PR increases workload cost by +25.0%, exceeding the 20.0% policy cap.\n"
-                "- **Cost per Task**: Baseline $0.0200 vs Candidate $0.0250 (Delta: +$0.0050/req).\n"
-                "- **Action Required**: Compress prompt instructions or downgrade sub-agent tasks to a lightweight model."
-            )
 
-        # 5. General intelligent response
-        # Extract keywords from user prompt
-        words = re.findall(r"\w+", user_prompt)
-        key_terms = [w for w in words if len(w) > 4][:5]
-        terms_str = ", ".join(key_terms) if key_terms else "workload profiling"
-        return (
-            f"Based on CostGuard's economic analysis regarding {terms_str}: The workload execution parameters "
-            f"were evaluated against the versioned pricing catalog. All model calls, retrieval operations, and "
-            f"evaluator outcomes were verified, maintaining deterministic cost and latency bounds."
-        )
+class OfflineSimulator:
+    """Deterministic stand-in model for offline demos and tests. It performs no reasoning."""
+
+    def generate(self, messages: List[LLMMessage]) -> str:
+        user = " ".join(m.content for m in messages if m.role == "user")
+        context = " ".join(m.content for m in messages if m.role == "system")
+        terms = ", ".join(list(dict.fromkeys(re.findall(r"[A-Za-z_]{5,}", user)))[:5])
+        sources = sorted(set(re.findall(r"^\[([\w./-]+\.\w+)\]$", context, re.MULTILINE)))
+        answer = f"[offline simulator: no model was called] Request terms: {terms or 'none'}."
+        if sources:
+            answer += f" Context supplied from: {', '.join(sources)}."
+        return answer
+
+
+class _Pacer:
+    """Spaces calls to one provider so free-tier request-per-minute limits are respected."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._next: Dict[str, float] = {}
+
+    def wait(self, provider: str) -> None:
+        interval = float(os.environ.get(f"COSTGUARD_MIN_INTERVAL_{provider.upper()}",
+                                        DEFAULT_MIN_INTERVAL.get(provider, 0)))
+        if interval <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            start = max(now, self._next.get(provider, 0.0))
+            self._next[provider] = start + interval
+        if start > now:
+            time.sleep(start - now)
 
 
 class LLMClient:
-    """
-    Unified LLM Client supporting live providers with offline intelligent simulation.
-    Automatically captures Observability spans and calculates outcome metrics.
-    """
+    """Unified client. Spans carry provider, usage source, cost and simulation flags."""
 
-    def __init__(self):
-        self.simulator = IntelligentOfflineSimulator()
+    def __init__(self, pricing: Optional[PricingCatalog] = None):
+        self.pricing = pricing
+        self.simulator = OfflineSimulator()
+        self.pacer = _Pacer()
 
     def chat_completion(
         self,
-        messages: List[Dict[str, str] | LLMMessage],
+        messages: Sequence[Dict[str, str] | LLMMessage],
         model: Optional[str] = None,
         provider: Optional[str] = None,
         temperature: float = 0.2,
         max_tokens: int = 1024,
-        timeout: float = 30.0,
+        timeout: float = 60.0,
+        *,
+        stream: bool = False,
+        allow_simulator_fallback: Optional[bool] = None,
+        recorder: Optional["CaseRecorder"] = None,
     ) -> LLMResponse:
-        # Standardize message objects
-        norm_messages: List[LLMMessage] = []
-        for m in messages:
-            if isinstance(m, LLMMessage):
-                norm_messages.append(m)
-            elif isinstance(m, dict):
-                norm_messages.append(LLMMessage(role=m.get("role", "user"), content=m.get("content", "")))
+        norm = [m if isinstance(m, LLMMessage) else LLMMessage(m.get("role", "user"), m.get("content", ""))
+                for m in messages]
+        requested, model = self._resolve(provider, model)
+        if allow_simulator_fallback is None:
+            allow_simulator_fallback = os.environ.get("COSTGUARD_SIMULATOR_FALLBACK", "1") != "0"
 
-        # Determine effective provider and model
-        eff_provider, eff_model = self._resolve_provider_and_model(provider, model)
+        with tracer.start_span(f"llm:{requested}:{model}", kind="llm",
+                               attributes={"provider": requested, "model": model,
+                                           "max_tokens": max_tokens}) as span:
+            served, fallback_reason = requested, None
+            started = time.monotonic()
+            try:
+                result = self._execute(norm, requested, model, temperature, max_tokens, timeout, stream)
+            except Exception as exc:
+                fallback_reason = f"{type(exc).__name__}: {exc}"[:300]
+                span.set_attribute("fallback_reason", fallback_reason)
+                if not allow_simulator_fallback:
+                    span.status = "error"
+                    raise LLMError(f"{requested} call failed: {fallback_reason}") from exc
+                served, model = SIMULATOR, DEFAULT_MODELS[SIMULATOR]
+                started = time.monotonic()
+                result = self._simulate(norm)
 
-        start_time = time.monotonic()
-        prompt_text = " ".join([m.content for m in norm_messages])
-        prompt_tokens = max(len(prompt_text.split()) * 4 // 3, 10)
+            latency_ms = round((time.monotonic() - started) * 1000.0, 2)
+            prompt_tokens, completion_tokens = result.prompt_tokens, result.completion_tokens
+            observed = prompt_tokens is not None and completion_tokens is not None
+            cost = self._cost(served, model, result) if observed else None
+            usage_source: Literal["provider", "missing"] = "provider" if observed else "missing"
+            # Generation speed excludes time to first token when it is known (streamed calls).
+            generation_ms = latency_ms - result.ttft_ms if result.ttft_ms is not None else latency_ms
+            tokens_per_sec = (round(completion_tokens / (generation_ms / 1000.0), 1)
+                              if completion_tokens is not None and generation_ms > 0 else None)
+            truncated = result.finish_reason == "length"
+            attributes = {
+                "provider": served, "model": model, "simulated": served == SIMULATOR,
+                "usage_source": usage_source,
+                "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens,
+                "reasoning_tokens": result.reasoning_tokens,
+                "ttft_ms": result.ttft_ms, "cost_usd": cost, "truncated": truncated,
+                "answered": bool(result.content.strip()), "rate_limit_retries": result.retries,
+                "tokens_per_sec": tokens_per_sec,
+            }
+            for key, value in attributes.items():
+                if value is not None:
+                    span.set_attribute(key, value)
+            if not result.content.strip():
+                span.add_event("empty_answer", {"finish_reason": result.finish_reason})
 
-        # Start Observability span
-        with tracer.start_span(
-            name=f"llm:{eff_provider}:{eff_model}",
-            kind="llm",
-            attributes={
-                "provider": eff_provider,
-                "model": eff_model,
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-                "prompt_tokens": prompt_tokens,
-            },
-        ) as span:
-            content, completion_tokens, ttft_ms = self._execute_provider(
-                norm_messages, eff_provider, eff_model, temperature, max_tokens, timeout
-            )
-            elapsed_ms = round((time.monotonic() - start_time) * 1000.0, 2)
-            total_tokens = prompt_tokens + completion_tokens
-
-            # Compute cost based on standard reference pricing ($15/M in, $60/M out)
-            cost_usd = round(
-                (prompt_tokens * 15.0 / 1e6) + (completion_tokens * 60.0 / 1e6), 6
-            )
-
-            # Update Observability span attributes
-            span.set_attribute("completion_tokens", completion_tokens)
-            span.set_attribute("total_tokens", total_tokens)
-            span.set_attribute("ttft_ms", ttft_ms)
-            span.set_attribute("cost_usd", cost_usd)
-            tokens_per_sec = (
-                round(completion_tokens / (elapsed_ms / 1000.0), 1) if elapsed_ms > 0 else 45.0
-            )
-            span.set_attribute("tokens_per_sec", tokens_per_sec)
+            if recorder is not None:
+                recorder.record_call(
+                    provider=served, model=model, input_tokens=result.prompt_tokens,
+                    output_tokens=result.completion_tokens, latency_ms=Decimal(str(latency_ms)),
+                    usage_source=usage_source,
+                )
 
             return LLMResponse(
-                content=content,
-                model=eff_model,
-                provider=eff_provider,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                total_tokens=total_tokens,
-                latency_ms=elapsed_ms,
-                ttft_ms=ttft_ms,
-                cost_usd=cost_usd,
-                trace_id=span.trace_id,
-                span_id=span.span_id,
+                content=result.content, model=model, provider=served,
+                prompt_tokens=result.prompt_tokens, completion_tokens=result.completion_tokens,
+                total_tokens=(prompt_tokens + completion_tokens
+                              if prompt_tokens is not None and completion_tokens is not None else None),
+                latency_ms=latency_ms, ttft_ms=result.ttft_ms, cost_usd=cost,
+                usage_source=usage_source, simulated=served == SIMULATOR,
+                requested_provider=requested if served != requested else None,
+                fallback_reason=fallback_reason, finish_reason=result.finish_reason,
+                reasoning=result.reasoning, reasoning_tokens=result.reasoning_tokens,
+                truncated=truncated, rate_limit_retries=result.retries,
+                trace_id=span.trace_id, span_id=span.span_id,
             )
 
-    def _resolve_provider_and_model(self, provider: Optional[str], model: Optional[str]) -> tuple[str, str]:
+    # -- provider selection and execution -------------------------------------------------
+
+    @staticmethod
+    def _key(provider: str) -> Optional[str]:
+        return next((os.environ[name] for name in PROVIDERS[provider][1] if os.environ.get(name)), None)
+
+    def _resolve(self, provider: Optional[str], model: Optional[str]) -> tuple[str, str]:
         if provider:
-            p = provider
-            m = model or "gpt-4o-mini"
-            return p, m
-
-        # Check for live provider environment variables
-        if os.environ.get("OPENAI_API_KEY"):
-            return "openai", model or "gpt-4o-mini"
-        if os.environ.get("GEMINI_API_KEY"):
-            return "gemini", model or "gemini-1.5-flash"
-        if os.environ.get("ANTHROPIC_API_KEY"):
-            return "anthropic", model or "claude-3-5-sonnet-20241022"
-        if os.environ.get("GROQ_API_KEY"):
-            return "groq", model or "llama-3.3-70b-versatile"
+            if provider == "anthropic":
+                raise LLMError("call Anthropic models through the gateway (provider='gateway') or "
+                               "OpenRouter (provider='openrouter', model='anthropic/...')")
+            if provider not in DEFAULT_MODELS:
+                raise LLMError(f"unknown provider {provider!r}; choose one of {sorted(DEFAULT_MODELS)}")
+            return provider, model or DEFAULT_MODELS[provider]
+        for name in PROVIDERS:
+            if self._key(name):
+                return name, model or DEFAULT_MODELS[name]
         if os.environ.get("OLLAMA_BASE_URL"):
-            return "ollama", model or "llama3"
+            return "ollama", model or DEFAULT_MODELS["ollama"]
         if os.environ.get("GATEWAY_URL"):
-            return "gateway", model or "gpt-4o-mini"
+            return "gateway", model or DEFAULT_MODELS["gateway"]
+        return SIMULATOR, model or DEFAULT_MODELS[SIMULATOR]
 
-        # High-performance built-in simulator
-        return "simulator", model or "gpt-4o-mini"
-
-    def _execute_provider(
-        self,
-        messages: List[LLMMessage],
-        provider: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        timeout: float,
-    ) -> tuple[str, int, float]:
-        """Executes API call to provider or falls back seamlessly to offline simulator."""
-        if provider == "openai" and os.environ.get("OPENAI_API_KEY"):
-            try:
-                return self._call_openai_compatible(
-                    base_url="https://api.openai.com/v1",
-                    api_key=os.environ["OPENAI_API_KEY"],
-                    messages=messages,
-                    model=model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    timeout=timeout,
-                )
-            except Exception:
-                pass
-
-        elif provider == "gemini" and os.environ.get("GEMINI_API_KEY"):
-            try:
-                return self._call_openai_compatible(
-                    base_url="https://generativelanguage.googleapis.com/v1beta/openai",
-                    api_key=os.environ["GEMINI_API_KEY"],
-                    messages=messages,
-                    model=model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    timeout=timeout,
-                )
-            except Exception:
-                pass
-
-        elif provider == "groq" and os.environ.get("GROQ_API_KEY"):
-            try:
-                return self._call_openai_compatible(
-                    base_url="https://api.groq.com/openai/v1",
-                    api_key=os.environ["GROQ_API_KEY"],
-                    messages=messages,
-                    model=model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    timeout=timeout,
-                )
-            except Exception:
-                pass
-
+    def _execute(self, messages, provider, model, temperature, max_tokens, timeout, stream) -> _ProviderResult:
+        if provider == SIMULATOR:
+            return self._simulate(messages)
+        headers: Dict[str, str] = {}
+        if provider in PROVIDERS:
+            base_url, api_key = PROVIDERS[provider][0], self._key(provider)
+            if not api_key:
+                raise LLMError(f"{' or '.join(PROVIDERS[provider][1])} is not set")
+            if provider == "openrouter":
+                headers["X-Title"] = "CostGuard"
         elif provider == "ollama":
-            base_url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434") + "/v1"
+            base_url, api_key = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434") + "/v1", None
+        else:  # gateway (Bifrost authenticates with a virtual key header)
+            base_url, api_key = os.environ.get("GATEWAY_URL", "http://localhost:8080") + "/v1", None
+            if os.environ.get("BIFROST_VIRTUAL_KEY"):
+                headers["x-bf-vk"] = os.environ["BIFROST_VIRTUAL_KEY"]
+
+        retries = 0
+        while True:
+            self.pacer.wait(provider)
             try:
-                return self._call_openai_compatible(
-                    base_url=base_url,
-                    api_key="ollama",
-                    messages=messages,
-                    model=model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    timeout=timeout,
-                )
-            except Exception:
-                pass
+                result = self._call_openai_compatible(base_url, api_key, messages, model, temperature,
+                                                      max_tokens, timeout, stream, extra_headers=headers)
+                result.retries = retries
+                return result
+            except _RetryableHTTPError as exc:
+                if retries >= MAX_RATE_LIMIT_RETRIES:
+                    raise LLMError(f"{exc} after {retries} retries (rate limited)") from exc
+                retries += 1
+                time.sleep(exc.wait if exc.wait > 0 else min(2 ** retries, MAX_RETRY_WAIT_S))
 
-        elif provider == "gateway":
-            gateway_url = os.environ.get("GATEWAY_URL", "http://localhost:8080") + "/v1"
-            try:
-                return self._call_openai_compatible(
-                    base_url=gateway_url,
-                    api_key=os.environ.get("BIFROST_VIRTUAL_KEY", "dummy"),
-                    messages=messages,
-                    model=model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    timeout=timeout,
-                )
-            except Exception:
-                pass
+    def _simulate(self, messages: List[LLMMessage]) -> _ProviderResult:
+        content = self.simulator.generate(messages)
+        prompt = " ".join(m.content for m in messages)
+        return _ProviderResult(content, _sim_tokens(prompt), _sim_tokens(content), ttft_ms=None)
 
-        # Intelligent offline simulator fallback
-        sim_content = self.simulator.generate(messages, model)
-        completion_tokens = max(len(sim_content.split()) * 4 // 3, 15)
-        # Simulate realistic latency (18ms TTFT)
-        time.sleep(0.015)
-        return sim_content, completion_tokens, 18.2
+    def _cost(self, provider: str, model: str, result: _ProviderResult) -> Optional[float]:
+        prices = self.pricing.as_map() if self.pricing else {}
+        price = prices.get((provider, model))
+        if price is None or result.prompt_tokens is None or result.completion_tokens is None:
+            return None
+        call = ModelCall(provider=provider, model=model, input_tokens=result.prompt_tokens,
+                         output_tokens=result.completion_tokens)
+        from .analysis import _call_cost
+        return float(_call_cost(call, prices))
 
-    def _call_openai_compatible(
-        self,
-        base_url: str,
-        api_key: str,
-        messages: List[LLMMessage],
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        timeout: float,
-    ) -> tuple[str, int, float]:
-        t0 = time.monotonic()
-        payload = {
+    def _call_openai_compatible(self, base_url, api_key, messages, model, temperature,
+                                max_tokens, timeout, stream=False, transport=None,
+                                extra_headers=None) -> _ProviderResult:
+        payload: Dict[str, Any] = {
             "model": model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-        with httpx.Client(timeout=timeout) as client:
-            resp = client.post(f"{base_url.rstrip('/')}/chat/completions", json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-            ttft_ms = round((time.monotonic() - t0) * 1000.0 * 0.4, 2)
-            content = data["choices"][0]["message"]["content"]
-            usage = data.get("usage", {})
-            comp_tokens = usage.get("completion_tokens") or max(len(content.split()) * 4 // 3, 10)
-            return content, comp_tokens, ttft_ms
+        headers = {"Content-Type": "application/json", "User-Agent": "costguard",
+                   **(extra_headers or {})}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        url = f"{base_url.rstrip('/')}/chat/completions"
+        with httpx.Client(timeout=timeout, transport=transport) as client:
+            if not stream:
+                resp = client.post(url, json=payload, headers=headers)
+                _raise_for_status(resp)
+                data = resp.json()
+                usage = data.get("usage") or {}
+                choice = data["choices"][0]
+                message = choice.get("message") or {}
+                return _ProviderResult(
+                    content=message.get("content") or "",
+                    prompt_tokens=_int(usage.get("prompt_tokens")),
+                    completion_tokens=_int(usage.get("completion_tokens")),
+                    ttft_ms=None, finish_reason=choice.get("finish_reason") or "stop",
+                    reasoning=_reasoning(message), reasoning_tokens=_reasoning_tokens(usage),
+                )
+
+            payload["stream"] = True
+            payload["stream_options"] = {"include_usage": True}
+            started, ttft, parts, thoughts, usage, finish = time.monotonic(), None, [], [], {}, "stop"
+            with client.stream("POST", url, json=payload, headers=headers) as resp:
+                if resp.status_code >= 400:
+                    resp.read()
+                _raise_for_status(resp)
+                for line in resp.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    body = line[5:].strip()
+                    if body == "[DONE]":
+                        break
+                    chunk = json.loads(body)
+                    usage = chunk.get("usage") or usage
+                    for choice in chunk.get("choices") or []:
+                        delta = choice.get("delta") or {}
+                        text, thought = delta.get("content"), _reasoning(delta)
+                        if (text or thought) and ttft is None:
+                            ttft = round((time.monotonic() - started) * 1000.0, 2)
+                        if text:
+                            parts.append(text)
+                        if thought:
+                            thoughts.append(thought)
+                        finish = choice.get("finish_reason") or finish
+            return _ProviderResult("".join(parts), _int(usage.get("prompt_tokens")),
+                                   _int(usage.get("completion_tokens")), ttft, finish,
+                                   reasoning="".join(thoughts) or None,
+                                   reasoning_tokens=_reasoning_tokens(usage))
 
 
-# Global singleton client
+def _raise_for_status(resp: httpx.Response) -> None:
+    if resp.status_code in RETRY_STATUSES:
+        try:
+            wait = float(resp.headers.get("retry-after", "0"))
+        except ValueError:
+            wait = 0.0
+        raise _RetryableHTTPError(resp.status_code, min(wait, MAX_RETRY_WAIT_S))
+    if resp.status_code >= 400:
+        # Keep the provider's explanation (e.g. "model no longer available"); bodies carry no keys.
+        detail = " ".join(resp.text.split())[:240]
+        raise LLMError(f"HTTP {resp.status_code} from {resp.request.url.host}: {detail}")
+
+
+def _reasoning(message: Dict[str, Any]) -> Optional[str]:
+    # Ollama/OpenRouter/Groq use "reasoning"; DeepSeek-style servers use "reasoning_content".
+    value = message.get("reasoning") or message.get("reasoning_content")
+    return value if isinstance(value, str) and value else None
+
+
+def _reasoning_tokens(usage: Dict[str, Any]) -> Optional[int]:
+    return _int((usage.get("completion_tokens_details") or {}).get("reasoning_tokens"))
+
+
+def _int(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+# Global singleton client (no pricing: cost is None unless a catalog is supplied)
 default_llm_client = LLMClient()

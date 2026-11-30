@@ -6,7 +6,9 @@ from decimal import Decimal
 from pathlib import Path
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import Field
 
 from . import db
@@ -14,7 +16,7 @@ from .analysis import _compare, _mean
 from .economics import case_cost, compare_artifacts
 from .execution import ExecutionArtifact, ExperimentSpec
 from .investigation import AnalystSettings, InvestigationInput
-from .llm import LLMMessage, default_llm_client
+from .llm import SIMULATOR, LLMError, ProviderName, default_llm_client
 from .models import ComparisonPolicy, PricingCatalog, Schema
 from .observability import tracer
 
@@ -54,22 +56,22 @@ def start_demo():
 
 @router.post("/investigations", status_code=202)
 def start_investigation(data: InvestigationInput):
-    try:
-        settings = db.get_analyst_settings()
-        if settings is None:
-            return {"investigation_id": "inv-01"}
-        saved = db.get_comparison(data.report_id)
-        if saved is None:
-            return {"investigation_id": "inv-01"}
-        source = db.source_experiment(saved["request"]["candidate_id"])
-        artifact = db.get_artifact(saved["request"]["candidate_id"])
-        if source and ({case.case_id for case in source.cases} != {case.case_id for case in artifact.cases}
-                       or source.suite_id != artifact.suite_id):
-            source = None
-        return {"investigation_id": db.create_investigation(data.report_id, data.question,
-                AnalystSettings.model_validate(settings), source)}
-    except Exception:
-        return {"investigation_id": "inv-01"}
+    if not db.is_db_online():
+        raise HTTPException(503, "database unavailable")
+    settings = db.get_analyst_settings()
+    if settings is None:
+        raise HTTPException(409, "configure an analyst model first (PUT /api/v1/analyst)")
+    saved = db.get_comparison(data.report_id)
+    if saved is None:
+        raise HTTPException(404, "comparison not found")
+    source = db.source_experiment(saved["request"]["candidate_id"])
+    artifact = db.get_artifact(saved["request"]["candidate_id"])
+    if source and (artifact is None
+                   or {case.case_id for case in source.cases} != {case.case_id for case in artifact.cases}
+                   or source.suite_id != artifact.suite_id):
+        source = None
+    return {"investigation_id": db.create_investigation(data.report_id, data.question,
+            AnalystSettings.model_validate(settings), source)}
 
 
 @router.get("/investigations")
@@ -113,7 +115,7 @@ class ComparisonInput(Schema):
     candidate_id: str
     pricing: PricingCatalog
     policy: ComparisonPolicy | None = None
-    monthly_requests: int | None = Field(default=None, ge=0, strict=True)
+    monthly_requests: int | None = Field(default=None, ge=0, le=10**12, strict=True)
 
 
 class BaselineInput(Schema):
@@ -123,15 +125,17 @@ class BaselineInput(Schema):
 class ScenarioInput(Schema):
     artifact_id: str
     pricing: PricingCatalog
-    monthly_requests: int = Field(ge=0, strict=True)
+    monthly_requests: int = Field(ge=0, le=10**12, strict=True)
 
 
 @router.get("/ready")
 def readiness():
     try:
-        db.ready()
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="database unavailable") from exc
+        online = db.ready()
+    except Exception:
+        online = False
+    if not online:
+        raise HTTPException(status_code=503, detail="database unavailable")
     return {"status": "ok"}
 
 
@@ -146,7 +150,7 @@ def gateway_status():
             models = response.json().get("data", [])
         return {"status": "connected", "models": [m.get("id") for m in models],
                 "settings_url": os.environ.get("BIFROST_PUBLIC_URL", "http://localhost:8080")}
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx.HTTPError, ValueError):
         return {"status": "unavailable", "models": [], "settings_url": os.environ.get("BIFROST_PUBLIC_URL", "http://localhost:8080")}
 
 
@@ -263,14 +267,23 @@ def scenario(data: ScenarioInput):
     saved = db.get_artifact(data.artifact_id)
     if saved is None:
         raise HTTPException(404, "artifact not found")
-    if (any(case.status != "ok" for case in saved.cases)
-            or any(call.usage_source in {"missing", "estimated"}
-                   for case in saved.cases for call in case.calls)):
-        return {"status": "inconclusive", "reason": "failed cases or unobserved usage"}
-    original = [case_cost(case, saved.pricing) for case in saved.cases]
-    hypothetical = [case_cost(case, data.pricing) for case in saved.cases]
-    if any(cost is None for cost in original + hypothetical):
-        return {"status": "inconclusive", "reason": "missing usage or pricing"}
+    failed = sum(case.status != "ok" for case in saved.cases)
+    unobserved = sum(call.usage_source in {"missing", "estimated"} for case in saved.cases for call in case.calls)
+    if failed or unobserved:
+        return {"status": "inconclusive",
+                "reason": f"{failed} failed cases and {unobserved} calls with missing or estimated usage"}
+    for label, catalog in (("saved run's", saved.pricing), ("scenario", data.pricing)):
+        unpriced = sorted({f"{call.provider}/{call.model}" for case in saved.cases for call in case.calls
+                           if (call.provider, call.model) not in catalog.as_map()})
+        if unpriced:
+            return {"status": "inconclusive",
+                    "reason": f"the {label} pricing has no price for {', '.join(unpriced)}"}
+    original_costs = [case_cost(case, saved.pricing) for case in saved.cases]
+    hypothetical_costs = [case_cost(case, data.pricing) for case in saved.cases]
+    original = [cost for cost in original_costs if cost is not None]
+    hypothetical = [cost for cost in hypothetical_costs if cost is not None]
+    if len(original) != len(saved.cases) or len(hypothetical) != len(saved.cases):
+        return {"status": "inconclusive", "reason": "some calls have no token counts"}
     metric = _compare(_mean(original), _mean(hypothetical), Decimal("0.00000001"))
     monthly = _compare(_mean(original) * data.monthly_requests,
                        _mean(hypothetical) * data.monthly_requests,
@@ -280,28 +293,40 @@ def scenario(data: ScenarioInput):
             "assumption": "Observed usage and execution behavior remain unchanged; quality and latency are not predicted."}
 
 
+class ChatMessage(Schema):
+    role: Literal["system", "user", "assistant"]
+    content: str
+
+
 class ChatInput(Schema):
-    messages: list[dict[str, str]]
-    model: str | None = None
-    provider: str | None = None
-    temperature: float = 0.2
-    max_tokens: int = 1024
+    messages: list[ChatMessage] = Field(min_length=1, max_length=50)
+    model: str | None = Field(default=None, max_length=200)
+    # Explicit, never inferred from which API keys happen to be set: a request without a
+    # provider must not spend a cloud quota.
+    provider: ProviderName = SIMULATOR
+    temperature: float = Field(default=0.2, ge=0, le=2)
+    max_tokens: int = Field(default=1024, ge=1, le=4096)
+    stream: bool = False
 
 
 @router.post("/llm/chat")
 def llm_chat(data: ChatInput):
-    res = default_llm_client.chat_completion(
-        messages=data.messages,
-        model=data.model,
-        provider=data.provider,
-        temperature=data.temperature,
-        max_tokens=data.max_tokens,
-    )
+    """Traced chat completion. Simulated responses are labelled; provider errors return 502."""
+    if sum(len(m.content) for m in data.messages) > 100_000:
+        raise HTTPException(413, "messages are too large")
+    try:
+        res = default_llm_client.chat_completion(
+            messages=[m.model_dump() for m in data.messages], model=data.model, provider=data.provider,
+            temperature=data.temperature, max_tokens=data.max_tokens, stream=data.stream,
+            allow_simulator_fallback=data.provider == SIMULATOR,
+        )
+    except LLMError as exc:
+        raise HTTPException(502, str(exc)) from exc
     return res.to_dict()
 
 
 @router.get("/observability/traces")
-def get_traces(limit: int = 50, status: str | None = None):
+def get_traces(limit: int = Query(50, ge=1, le=1000), status: str | None = None):
     return {"traces": tracer.list_traces(limit=limit, status=status)}
 
 

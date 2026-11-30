@@ -7,17 +7,17 @@ Demonstrates:
 2. Quantitative Economic & Latency Comparison
 3. Automated CI/CD Policy Gate (Pass/Fail)
 4. Economics of Successful Outcomes (Cost per Task & ECSO)
-5. Live LLM Economic Investigator diagnosis & Observability Tracing
+5. Largest cost contributors & Observability Tracing
 """
 
 import json
-from decimal import Decimal
 from costguard.economics import compare_workloads
-from costguard.llm import LLMMessage, default_llm_client
 from costguard.models import ComparisonRequest
 from costguard.observability import tracer
 
 def main():
+    from costguard.config import load_env
+    load_env()
     print("=" * 72)
     print("  CostGuard: Pre-Deployment Economic Regression Testing for AI DevOps")
     print("  Subject: AI DevOps (CSE 4011) - Mid-Sem Project Evaluation")
@@ -36,8 +36,12 @@ def main():
     policy = data["policy"]
 
     print("\n[+] EXPERIMENTAL SETUP:")
-    print(f"    - Baseline Branch:    {baseline['name']} (1000 input tokens, 500 output tokens)")
-    print(f"    - Candidate (PR):     {candidate['name']} (1500 input tokens, 500 output tokens)")
+    def usage(workload):
+        calls = [call for run in workload["runs"] for call in run["calls"]]
+        return (sum(c["input_tokens"] for c in calls) // len(workload["runs"]),
+                sum(c["output_tokens"] for c in calls) // len(workload["runs"]))
+    print(f"    - Baseline Branch:    {baseline['name']} (%d input, %d output tokens per run)" % usage(baseline))
+    print(f"    - Candidate (PR):     {candidate['name']} (%d input, %d output tokens per run)" % usage(candidate))
     print(f"    - Model / Provider:   {pricing['provider']} / {pricing['model']}")
     print(f"    - Pricing Catalog:    ${pricing['input_per_million_usd']}/M input tokens, ${pricing['output_per_million_usd']}/M output tokens")
     print(f"    - DevOps Policy:      Max Cost Regression <= {policy['max_cost_increase_percent']}%")
@@ -45,7 +49,7 @@ def main():
 
     # 2. Run Economic Engine inside Observability Trace
     print("\n[*] Executing CostGuard Economic Engine & Observability Tracer...")
-    with tracer.start_trace("midsem_evaluation_workload") as trace:
+    with tracer.start_trace("midsem_evaluation_workload"):
         with tracer.start_span("economic_engine_compare", kind="workflow") as comp_span:
             request = ComparisonRequest.model_validate(data)
             report = compare_workloads(request)
@@ -72,8 +76,8 @@ def main():
     print("\n" + "=" * 72)
     print("  QUANTITATIVE EVALUATION RESULTS (Baseline vs Candidate)")
     print("=" * 72)
-    print(f"  Metric                             Baseline        Candidate       Delta (%)")
-    print(f"  ---------------------------------------------------------------------------")
+    print("  Metric                             Baseline        Candidate       Delta (%)")
+    print("  ---------------------------------------------------------------------------")
     print(f"  Cost per Request ($)               ${cost_base:<14.4f} ${cost_cand:<14.4f} +{cost_delta:.1f}%")
     print(f"  Mean Latency (ms)                  {lat_base:<15.1f} {lat_cand:<15.1f} +{lat_delta:.1f}%")
     print(f"  Quality Score (0-1)                {q_base:<15.2f} {q_cand:<15.2f} +{q_delta:.1f}%")
@@ -87,23 +91,22 @@ def main():
     # 4. CI/CD Policy Gate Decision
     print("\n[+] CI/CD REGRESSION GATE DECISION:")
     if report.policy.status == "fail":
-        print(f"    >>> STATUS: [ FAILED ] (Exit Code 1 -> Blocks CI/CD Merge)")
+        print("    >>> STATUS: [ FAILED ] (Exit Code 1 -> Blocks CI/CD Merge)")
         for v in report.policy.violations:
             print(f"    >>> VIOLATION: {v}")
     else:
-        print(f"    >>> STATUS: [ PASSED ] (Exit Code 0 -> Safe to Merge)")
+        print("    >>> STATUS: [ PASSED ] (Exit Code 0 -> Safe to Merge)")
 
-    # 5. Live LLM Investigator Root Cause Analysis
-    print("\n[+] AUTONOMOUS AI INVESTIGATOR ROOT CAUSE DIAGNOSIS (Live LLM Inference):")
-    investigator_prompt = [
-        LLMMessage(role="system", content="You are CostGuard's autonomous economic investigator. Diagnose cost regressions."),
-        LLMMessage(role="user", content=f"Baseline cost is ${cost_base}/req, candidate cost is ${cost_cand}/req (+{cost_delta}%). Quality delta is +{q_delta}%. Diagnose root cause and provide proposal.")
-    ]
-    llm_resp = default_llm_client.chat_completion(investigator_prompt)
-    print(llm_resp.content)
-    print(f"\n    [Telemetry: {llm_resp.model} | {llm_resp.latency_ms}ms latency | TTFT: {llm_resp.ttft_ms}ms | Trace ID: {llm_resp.trace_id}]")
+    # 5. Root-cause analysis is done by the bounded investigator over a saved comparison
+    print("\n[+] ROOT CAUSE: largest observed increases (from the engine, not a model):")
+    for case in sorted(report.case_costs, key=lambda c: c.cost_usd.delta, reverse=True)[:3]:
+        print(f"    - case {case.case_id}: ${case.cost_usd.baseline} -> ${case.cost_usd.candidate} ({case.cost_usd.delta_percent}%)")
+    for model in report.model_costs:
+        print(f"    - {model.provider}/{model.model}: {model.cost_per_request_usd.delta_percent}% per request")
+    print("    For an LLM investigation with tool calls over saved evidence, run the stack and")
+    print("    POST /api/v1/investigations (see README).")
 
-    print("\n[OK] CostGuard Evaluation Complete. Ready for CI/CD PR annotation & Viva defense.")
+    print("\n[OK] CostGuard Evaluation Complete.")
     print("=" * 72)
 
 if __name__ == "__main__":

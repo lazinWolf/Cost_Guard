@@ -1,0 +1,99 @@
+# Demo-only: Bifrost gateway (GATEWAY_URL=http://bifrost:8080) and CostGuard's mock provider.
+# The demo endpoint registers the mock provider in Bifrost on first use.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bifrost
+  labels:
+    app: bifrost
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bifrost
+  template:
+    metadata:
+      labels:
+        app: bifrost
+    spec:
+      containers:
+        - name: bifrost
+          image: maximhq/bifrost:v2.2.3
+          env:
+            - name: APP_HOST
+              value: "0.0.0.0"
+            - name: BIFROST_ENCRYPTION_KEY
+              value: local-only-change-this-key-before-adding-secrets
+            - name: BIFROST_SETUP_TOKEN
+              value: costguard-local-setup-change-me
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bifrost
+spec:
+  selector:
+    app: bifrost
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-provider
+  labels:
+    app: mock-provider
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mock-provider
+  template:
+    metadata:
+      labels:
+        app: mock-provider
+    spec:
+      containers:
+        - name: mock-provider
+          image: costguard:latest
+          imagePullPolicy: IfNotPresent
+          command: ["uvicorn", "demo.mock_provider:app", "--host", "0.0.0.0", "--port", "9000"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: http
+              containerPort: 9000
+          readinessProbe:
+            tcpSocket:
+              port: 9000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-provider
+spec:
+  selector:
+    app: mock-provider
+  ports:
+    - name: http
+      port: 9000
+      targetPort: 9000

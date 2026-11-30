@@ -20,7 +20,11 @@ def execute_investigation(investigation_id: str) -> None:
 
     def heartbeat():
         while not stop.wait(15):
-            db.update_investigation(investigation_id)
+            try:
+                db.update_investigation(investigation_id)
+            except Exception as exc:  # keep renewing after a transient database error
+                print(f'{{"event": "heartbeat_error", "investigation_id": "{investigation_id}", '
+                      f'"type": "{type(exc).__name__}"}}', flush=True)
 
     thread = threading.Thread(target=heartbeat, daemon=True)
     thread.start()
@@ -29,11 +33,15 @@ def execute_investigation(investigation_id: str) -> None:
         if row is None or row["state"] != "running":
             return
         saved = db.get_comparison(row["report_id"])
-        left = db.get_artifact(saved["request"]["baseline_id"])
-        right = db.get_artifact(saved["request"]["candidate_id"])
+        left = db.get_artifact(saved["request"]["baseline_id"]) if saved else None
+        right = db.get_artifact(saved["request"]["candidate_id"]) if saved else None
+        if saved is None or left is None or right is None:
+            missing = "comparison" if saved is None else "baseline or candidate run"
+            db.update_investigation(investigation_id, state="failed", error=f"The {missing} no longer exists.")
+            return
         source = row["request"].get("source_spec")
         tools = EvidenceTools(saved, left, right, ExperimentSpec.model_validate(source) if source else None)
-        with httpx.Client(base_url=os.environ.get("GATEWAY_URL", "http://bifrost:8080"),
+        with httpx.Client(base_url=os.environ.get("GATEWAY_URL") or "http://bifrost:8080",
                           headers=gateway_headers()) as client:
             result = investigate(row["request"]["question"],
                 AnalystSettings.model_validate(row["request"]["analyst"]), tools, client,

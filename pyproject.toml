@@ -1,0 +1,16 @@
+# Tool configuration only; the project is installed from requirements.txt.
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = ["examples/rag_corpus", "android", "docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]  # long lines: formatting is not enforced
+
+[tool.mypy]
+python_version = "3.12"
+files = ["costguard", "main.py"]
+ignore_missing_imports = true
+warn_unused_ignores = true
