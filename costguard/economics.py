@@ -132,6 +132,7 @@ def compare_artifacts(
     p95_cost = None
     p95_latency = None
     contributors: list[str] = []
+    scoring_reasons: list[str] = []
     comparable = not any(
         [baseline.suite_id != candidate.suite_id,
          {case.case_id for case in baseline.cases} != {case.case_id for case in candidate.cases},
@@ -145,16 +146,29 @@ def compare_artifacts(
         paired_quality = {
             case.case_id: case.evaluator for case in baseline.cases
         }
-        mismatched = sum(
-            1 for case in candidate.cases
-            if case.evaluator and paired_quality.get(case.case_id)
-            and case.evaluator != paired_quality[case.case_id]
-        )
+        scored = {
+            case.case_id: case.evaluator if case.quality_score is not None else None
+            for case in baseline.cases
+        }
+        mismatched = one_sided = 0
+        for case in candidate.cases:
+            base_eval = scored.get(case.case_id)
+            cand_eval = case.evaluator if case.quality_score is not None else None
+            if base_eval and cand_eval and base_eval != cand_eval:
+                mismatched += 1
+            elif bool(base_eval) != bool(cand_eval):
+                one_sided += 1
         if mismatched:
-            reasons.append(
-                f"{mismatched} candidate cases were scored by a different evaluator than the baseline; "
-                "their scores are not compared"
+            scoring_reasons.append(
+                f"{mismatched} candidate cases were scored by a different evaluator than the baseline"
             )
+        if one_sided:
+            message = f"{one_sided} cases are scored on one side only"
+            if policy is not None and policy.unscored_tasks == "success":
+                reasons.append(message + "; the policy counts unscored cases as successes")
+            else:
+                scoring_reasons.append(message)
+        reasons.extend(scoring_reasons)
         baseline_workload = Workload(
             name=baseline.name,
             runs=[_to_workload_run(case, paired_quality.get(case.case_id), pricing) for case in baseline.cases],
@@ -192,7 +206,8 @@ def compare_artifacts(
         status = "inconclusive"
     else:
         violations = list(economic.policy.violations)
-        unknowns = list(economic.policy.unknowns)
+        # Outcomes measured differently on each side cannot be compared, whatever the policy limits.
+        unknowns = scoring_reasons + [u for u in economic.policy.unknowns if u not in scoring_reasons]
         if policy is not None:
             for field, (label, getter) in BEHAVIOR_LIMITS.items():
                 limit = getattr(policy, field)

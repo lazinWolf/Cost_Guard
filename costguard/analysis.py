@@ -165,9 +165,11 @@ def _calculate_outcome_economics(
     base_ecso = base_out.cost_per_successful_task_usd
     cand_ecso = cand_out.cost_per_successful_task_usd
 
+    exact_base = _exact_outcome(baseline, baseline_costs, threshold)["ecso"]
+    exact_cand = _exact_outcome(candidate, candidate_costs, threshold)["ecso"]
     cost_per_success_comp = (
-        _compare(base_ecso, cand_ecso, MONEY_PRECISION)
-        if base_ecso is not None and cand_ecso is not None else None
+        _compare(exact_base, exact_cand, MONEY_PRECISION)
+        if exact_base is not None and exact_cand is not None else None
     )
     sr_comp = _compare(
         base_out.success_rate_percent,
@@ -217,9 +219,31 @@ def _calculate_outcome_economics(
     )
 
 
-def _outcome_policy(policy: ComparisonPolicy, outcome: OutcomeEconomics) -> tuple[list[str], list[str]]:
+def _exact_outcome(workload: Workload, costs: dict[str, Decimal], threshold: Decimal) -> dict:
+    """Unrounded outcome figures: limits are checked against these, reports show rounded ones."""
+    successes = [_is_success(run, threshold) for run in workload.runs]
+    total = sum(costs.values(), Decimal("0"))
+    wasted = sum((costs[run.case_id] for run, ok in zip(workload.runs, successes) if not ok), Decimal("0"))
+    count = sum(successes)
+    return {
+        "ecso": total / count if count else None,
+        "success_rate": Decimal(count) / len(successes) * 100 if successes else Decimal("0"),
+        "wasted_percent": wasted / total * 100 if total > 0 else Decimal("0"),
+    }
+
+
+def _outcome_policy(
+    policy: ComparisonPolicy, outcome: OutcomeEconomics, exact: tuple[dict, dict] | None = None,
+) -> tuple[list[str], list[str]]:
     """Evaluate the ECSO, success-rate and wasted-spend limits."""
     base, cand = outcome.baseline, outcome.candidate
+    if exact is None:
+        exact = tuple({
+            "ecso": side.cost_per_successful_task_usd,
+            "success_rate": side.success_rate_percent,
+            "wasted_percent": side.wasted_spend_percent,
+        } for side in (base, cand))
+    exact_base, exact_cand = exact
     unscored = base.unscored_tasks + cand.unscored_tasks
     if unscored and policy.unscored_tasks == "inconclusive":
         return [], [
@@ -233,19 +257,19 @@ def _outcome_policy(policy: ComparisonPolicy, outcome: OutcomeEconomics) -> tupl
         violations.append("candidate produced no successful tasks, so its ECSO is undefined")
     else:
         cap = policy.max_candidate_cost_per_successful_task_usd
-        if cap is not None and cand.cost_per_successful_task_usd > cap:
+        if cap is not None and exact_cand["ecso"] > cap:
             violations.append(
                 f"candidate cost per successful task ${cand.cost_per_successful_task_usd} exceeds ${cap}"
             )
         tolerance = policy.max_ecso_increase_percent
         if tolerance is not None:
-            if base.cost_per_successful_task_usd is None:
+            if exact_base["ecso"] is None:
                 unknowns.append("baseline produced no successful tasks, so the relative ECSO limit cannot be evaluated")
-            elif base.cost_per_successful_task_usd == 0:
-                if cand.cost_per_successful_task_usd > 0:
+            elif exact_base["ecso"] == 0:
+                if exact_cand["ecso"] > 0:
                     violations.append("ECSO increased from a zero-cost baseline")
             else:
-                increase = (cand.cost_per_successful_task_usd / base.cost_per_successful_task_usd - 1) * 100
+                increase = (exact_cand["ecso"] / exact_base["ecso"] - 1) * 100
                 if increase > tolerance:
                     violations.append(
                         f"ECSO increase {_round(increase, PERCENT_PRECISION)}% exceeds {tolerance}% "
@@ -253,12 +277,12 @@ def _outcome_policy(policy: ComparisonPolicy, outcome: OutcomeEconomics) -> tupl
                     )
 
     minimum = policy.min_candidate_task_success_rate_percent
-    if minimum is not None and cand.success_rate_percent < minimum:
+    if minimum is not None and exact_cand["success_rate"] < minimum:
         violations.append(
             f"candidate task success rate {cand.success_rate_percent}% is below required {minimum}%"
         )
     waste_cap = policy.max_candidate_wasted_spend_percent
-    if waste_cap is not None and cand.wasted_spend_percent > waste_cap:
+    if waste_cap is not None and exact_cand["wasted_percent"] > waste_cap:
         violations.append(f"candidate wasted spend {cand.wasted_spend_percent}% exceeds {waste_cap}%")
     return violations, unknowns
 
@@ -269,6 +293,7 @@ def _policy_result(
     candidate_cost: Decimal,
     quality: MetricComparison | None,
     outcome: OutcomeEconomics | None = None,
+    exact_outcome: tuple[dict, dict] | None = None,
 ) -> PolicyResult:
     policy = request.policy
     if policy is None or not policy.has_limits():
@@ -301,7 +326,7 @@ def _policy_result(
         )
 
     if outcome is not None and any(getattr(policy, name) is not None for name in OUTCOME_LIMIT_FIELDS):
-        violations_, unknowns_ = _outcome_policy(policy, outcome)
+        violations_, unknowns_ = _outcome_policy(policy, outcome, exact_outcome)
         violations += violations_
         unknowns += unknowns_
 
@@ -431,7 +456,9 @@ def compare_workloads(request: ComparisonRequest) -> ComparisonReport:
         model_costs=model_costs,
         monthly_projection=monthly_projection,
         policy=_policy_result(
-            request, baseline_mean_cost, candidate_mean_cost, quality, outcome_economics
+            request, baseline_mean_cost, candidate_mean_cost, quality, outcome_economics,
+            (_exact_outcome(request.baseline, baseline_costs, threshold),
+             _exact_outcome(request.candidate, candidate_costs, threshold)),
         ),
         assumptions=assumptions,
         outcome_economics=outcome_economics,

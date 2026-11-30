@@ -8,7 +8,7 @@ from pathlib import Path
 
 from costguard.__main__ import main
 from costguard.economics import compare_artifacts
-from costguard.models import ComparisonPolicy
+from costguard.models import ComparisonPolicy, PricingCatalog
 from tests.test_execution import artifact
 
 
@@ -66,6 +66,31 @@ class SuccessEvidenceTests(unittest.TestCase):
         report = gate(baseline, candidate, min_candidate_task_success_rate_percent=90)
         self.assertEqual(report.status, "inconclusive")
         self.assertTrue(any("different evaluator" in reason for reason in report.reasons))
+
+    def test_evaluator_mismatch_is_inconclusive_even_for_cost_only_policy(self):
+        baseline = scored("base", 1000, [1, 1], evaluator="exact:v1")
+        candidate = scored("cand", 1000, [1, 1], evaluator="other:v1")
+        report = gate(baseline, candidate, max_cost_increase_percent=10)
+        self.assertEqual(report.status, "inconclusive")
+        self.assertTrue(any("different evaluator" in u for u in report.policy.unknowns))
+
+    def test_scored_on_one_side_only_is_inconclusive(self):
+        baseline = scored("base", 1000, [None, None])
+        candidate = scored("cand", 1000, [1, 1])
+        report = gate(baseline, candidate, max_cost_increase_percent=10)
+        self.assertEqual(report.status, "inconclusive")
+        self.assertTrue(any("one side only" in u for u in report.policy.unknowns))
+
+    def test_ecso_limit_uses_unrounded_costs(self):
+        # Costs far below the 1e-8 display precision: rounding would make both ECSOs equal.
+        baseline = scored("base", 1, [1, 1])
+        candidate = scored("cand", 2, [1, 1])
+        pricing = PricingCatalog.model_validate({"version": "tiny", "entries": [{
+            "provider": "test", "model": "echo",
+            "input_per_million_usd": "0.001", "output_per_million_usd": "0.001"}]})
+        report = compare_artifacts(baseline, candidate, pricing,
+                                   ComparisonPolicy(max_ecso_increase_percent=20))
+        self.assertEqual(report.status, "fail")
 
     def test_unscored_tasks_make_outcome_limits_unknown(self):
         baseline = scored("base", 1000, [1, 1])
