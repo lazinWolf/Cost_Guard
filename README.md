@@ -40,6 +40,7 @@ measure ──► ExecutionArtifact ──► compare + gate ──► same verd
 | RAG Q&A demo (`costguard/rag_qa.py`) | A small lexical retriever over this repo's docs; it is the workload CI measures |
 | Android client (`android/`) | Not compiled here or in CI (no Gradle wrapper); see `android/README.md` |
 | Kubernetes (`k8s/`) | Deployed to a kind cluster and smoke-tested in CI (`scripts/kind-up.sh` locally); see `k8s/README.md` |
+| Google Kubernetes Engine | `k8s/overlays/gke`, deployed from `main` by `cd.yaml` (keyless, Workload Identity Federation) |
 | OpenTelemetry | App → Collector → Jaeger in Compose (`--profile demo`) and Kubernetes; traces at `localhost:16686` |
 
 ## Quickstart

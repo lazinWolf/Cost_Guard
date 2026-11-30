@@ -5,11 +5,13 @@ k8s/
   base/              app (2 replicas) + runner, Postgres 17 (PVC), OpenTelemetry Collector, Jaeger,
                      Service, nginx Ingress. No namespace; overlays set it.
   overlays/kind/     local cluster: namespace, demo mode, Bifrost gateway + mock provider
+  overlays/gke/      Google Kubernetes Engine: GCE load balancer on a reserved static IP, real Secret
 ```
 
 **Status.** The kind overlay is deployed and smoke-tested by CI on every pull request
 (`.github/workflows/deploy.yaml`) and by `scripts/kind-up.sh` locally. The base is what a real
-cluster would run.
+cluster would run. The GKE overlay is deployed continuously from `main` by
+`.github/workflows/cd.yaml`.
 
 ## Local cluster (kind)
 
@@ -26,6 +28,32 @@ The smoke test (`scripts/kind-smoke.sh`) checks readiness, runs the demo compari
 in-cluster runner and Bifrost, expects the gate verdict `fail`, and confirms the app's traces
 reached Jaeger through the Collector.
 
+## Google Kubernetes Engine
+
+Deployed by `scripts/gke-deploy.sh` (locally, or by `cd.yaml` on every push to `main`):
+
+```bash
+IMAGE=REGION-docker.pkg.dev/PROJECT/costguard/costguard:TAG scripts/gke-deploy.sh
+```
+
+It creates Secret `costguard-db` with a random password on the first deploy (and never replaces
+it), applies the overlay with the image substituted, waits for the rollouts and smoke-tests the API.
+The public address is the Ingress's static IP (`kubectl -n costguard get ingress`).
+
+One-time setup, for reference (what the current deployment uses):
+- a zonal Standard cluster with one `e2-standard-2` Spot node and Workload Identity
+  (`--workload-pool=PROJECT.svc.id.goog`);
+- an Artifact Registry Docker repository `costguard`;
+- a global static IP: `gcloud compute addresses create costguard-ip --global`;
+- for CD, a `github-deployer` service account (`roles/container.developer`, Artifact Registry
+  writer on the repository) and a Workload Identity Federation provider that only accepts this
+  repository's `main` branch. The workflow reads `GCP_PROJECT`, `GCP_REGION`, `GKE_CLUSTER`,
+  `GKE_ZONE`, `WIF_PROVIDER` and `WIF_SERVICE_ACCOUNT` from repository variables. No keys are stored.
+
+The GKE overlay has no model gateway and demo mode off: comparisons, gates, artifacts, the UI,
+API, CLI and traces work; runner experiments need `GATEWAY_URL` pointed at a configured gateway.
+Jaeger is not exposed: `kubectl -n costguard port-forward svc/jaeger 16686:16686`.
+
 ## What runs where
 
 | Piece | How |
@@ -39,6 +67,6 @@ reached Jaeger through the Collector.
 Secrets in `base/secret.yaml` are placeholders (`change-me`). Replace them for anything but a
 throwaway cluster.
 
-Not included yet: TLS, backups, an HPA (the in-process tracer is per pod), and a persistent trace
+Not included yet: HTTPS (needs a domain), backups, an HPA (the in-process tracer is per pod), and a persistent trace
 store.
 

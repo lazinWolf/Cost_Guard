@@ -30,6 +30,7 @@ jobs:
           mkdir -p rendered
           kubectl kustomize k8s/base > rendered/base.yaml
           kubectl kustomize k8s/overlays/kind > rendered/kind.yaml
+          kubectl kustomize k8s/overlays/gke > rendered/gke.yaml
 
       - name: Validate Kubernetes manifests
         run: |
