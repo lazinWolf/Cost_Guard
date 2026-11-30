@@ -16,6 +16,8 @@ are reported on the response (`rate_limit_retries`) but are not workload retries
 Passing a `hook.CaseRecorder` records each call into an ExecutionArtifact case, so the same
 calls can be compared and gated by the economic engine.
 Anthropic models are reached through the gateway (GATEWAY_URL, e.g. Bifrost) or OpenRouter.
+Google Vertex AI ("vertex": Gemini and Model Garden) needs no API key: it uses OAuth tokens from
+Workload Identity or gcloud (see vertex.py). It is never chosen automatically; ask for it explicitly.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ import httpx
 
 from .models import ModelCall, PricingCatalog
 from .observability import tracer
+from .vertex import VertexConfig, VertexError, error_detail, tokens as vertex_tokens, vertex_model_id, vertex_usage
 
 if TYPE_CHECKING:
     from .hook import CaseRecorder
@@ -45,10 +48,10 @@ PROVIDERS = {
     "groq": ("https://api.groq.com/openai/v1", ("GROQ_API_KEY",)),
     "openrouter": ("https://openrouter.ai/api/v1", ("OPENROUTER_API_KEY",)),
 }
-ProviderName = Literal["openai", "gemini", "groq", "openrouter", "ollama", "gateway", "simulator"]
+ProviderName = Literal["openai", "gemini", "groq", "openrouter", "vertex", "ollama", "gateway", "simulator"]
 DEFAULT_MODELS = {"openai": "gpt-4o-mini", "gemini": "gemini-3.5-flash-lite", "groq": "openai/gpt-oss-20b",
-                  "openrouter": "nvidia/nemotron-3.5-lightning:free", "ollama": "llama3", "gateway": "gpt-4o-mini",
-                  SIMULATOR: "offline-simulator"}
+                  "openrouter": "nvidia/nemotron-3.5-lightning:free", "vertex": "gemini-3.5-flash-lite",
+                  "ollama": "llama3", "gateway": "gpt-4o-mini", SIMULATOR: "offline-simulator"}
 assert set(get_args(ProviderName)) == set(DEFAULT_MODELS), "ProviderName must list every provider"
 # Seconds between calls per provider; free tiers allow roughly 30 (Groq), 10-15 (Gemini) and
 # 20 (OpenRouter) requests per minute. Override with COSTGUARD_MIN_INTERVAL_<PROVIDER>.
@@ -249,6 +252,22 @@ class LLMClient:
 
     # -- provider selection and execution -------------------------------------------------
 
+    @classmethod
+    def configured_providers(cls) -> List[str]:
+        """Providers this deployment can actually reach (the UI offers only these)."""
+        names: List[str] = [SIMULATOR]
+        names += [name for name in PROVIDERS if cls._key(name)]
+        try:
+            VertexConfig.from_env()
+            names.append("vertex")
+        except VertexError:
+            pass
+        if os.environ.get("OLLAMA_BASE_URL"):
+            names.append("ollama")
+        if os.environ.get("GATEWAY_URL"):
+            names.append("gateway")
+        return names
+
     @staticmethod
     def _key(provider: str) -> Optional[str]:
         return next((os.environ[name] for name in PROVIDERS[provider][1] if os.environ.get(name)), None)
@@ -261,7 +280,7 @@ class LLMClient:
             if provider not in DEFAULT_MODELS:
                 raise LLMError(f"unknown provider {provider!r}; choose one of {sorted(DEFAULT_MODELS)}")
             return provider, model or DEFAULT_MODELS[provider]
-        for name in PROVIDERS:
+        for name in PROVIDERS:  # keyed providers only: vertex (ambient credentials) is always explicit
             if self._key(name):
                 return name, model or DEFAULT_MODELS[name]
         if os.environ.get("OLLAMA_BASE_URL"):
@@ -274,7 +293,15 @@ class LLMClient:
         if provider == SIMULATOR:
             return self._simulate(messages)
         headers: Dict[str, str] = {}
-        if provider in PROVIDERS:
+        parse_usage = _usage_tokens
+        sent_model = model
+        if provider == "vertex":
+            try:
+                base_url, api_key = VertexConfig.from_env().base_url, None
+            except VertexError as exc:
+                raise LLMError(str(exc)) from exc
+            parse_usage, sent_model = vertex_usage, vertex_model_id(model)
+        elif provider in PROVIDERS:
             base_url, api_key = PROVIDERS[provider][0], self._key(provider)
             if not api_key:
                 raise LLMError(f"{' or '.join(PROVIDERS[provider][1])} is not set")
@@ -291,8 +318,14 @@ class LLMClient:
         while True:
             self.pacer.wait(provider)
             try:
-                result = self._call_openai_compatible(base_url, api_key, messages, model, temperature,
-                                                      max_tokens, timeout, stream, extra_headers=headers)
+                if provider == "vertex":  # cached; refreshed shortly before expiry
+                    try:
+                        api_key = vertex_tokens.token()
+                    except VertexError as exc:
+                        raise LLMError(str(exc)) from exc
+                result = self._call_openai_compatible(base_url, api_key, messages, sent_model, temperature,
+                                                      max_tokens, timeout, stream, extra_headers=headers,
+                                                      parse_usage=parse_usage)
                 result.retries = retries
                 return result
             except _RetryableHTTPError as exc:
@@ -318,7 +351,8 @@ class LLMClient:
 
     def _call_openai_compatible(self, base_url, api_key, messages, model, temperature,
                                 max_tokens, timeout, stream=False, transport=None,
-                                extra_headers=None) -> _ProviderResult:
+                                extra_headers=None, parse_usage=None) -> _ProviderResult:
+        parse_usage = parse_usage or _usage_tokens
         payload: Dict[str, Any] = {
             "model": model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
@@ -337,11 +371,11 @@ class LLMClient:
                 data = resp.json()
                 usage = data.get("usage") or {}
                 choice = data["choices"][0]
-                message = choice.get("message") or {}
+                message = choice.get("message") or {}  # absent when a thinking model ran out of tokens
+                prompt_tokens, completion_tokens = parse_usage(usage)
                 return _ProviderResult(
                     content=message.get("content") or "",
-                    prompt_tokens=_int(usage.get("prompt_tokens")),
-                    completion_tokens=_int(usage.get("completion_tokens")),
+                    prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
                     ttft_ms=None, finish_reason=choice.get("finish_reason") or "stop",
                     reasoning=_reasoning(message), reasoning_tokens=_reasoning_tokens(usage),
                 )
@@ -371,8 +405,8 @@ class LLMClient:
                         if thought:
                             thoughts.append(thought)
                         finish = choice.get("finish_reason") or finish
-            return _ProviderResult("".join(parts), _int(usage.get("prompt_tokens")),
-                                   _int(usage.get("completion_tokens")), ttft, finish,
+            prompt_tokens, completion_tokens = parse_usage(usage)
+            return _ProviderResult("".join(parts), prompt_tokens, completion_tokens, ttft, finish,
                                    reasoning="".join(thoughts) or None,
                                    reasoning_tokens=_reasoning_tokens(usage))
 
@@ -386,7 +420,11 @@ def _raise_for_status(resp: httpx.Response) -> None:
         raise _RetryableHTTPError(resp.status_code, min(wait, MAX_RETRY_WAIT_S))
     if resp.status_code >= 400:
         # Keep the provider's explanation (e.g. "model no longer available"); bodies carry no keys.
-        detail = " ".join(resp.text.split())[:240]
+        try:  # Google returns errors as a JSON list, [{"error": {...}}], not an object
+            detail = error_detail(resp.json())
+        except ValueError:
+            detail = None
+        detail = (detail or " ".join(resp.text.split()))[:240]
         raise LLMError(f"HTTP {resp.status_code} from {resp.request.url.host}: {detail}")
 
 
@@ -398,6 +436,10 @@ def _reasoning(message: Dict[str, Any]) -> Optional[str]:
 
 def _reasoning_tokens(usage: Dict[str, Any]) -> Optional[int]:
     return _int((usage.get("completion_tokens_details") or {}).get("reasoning_tokens"))
+
+
+def _usage_tokens(usage: Dict[str, Any]) -> tuple[Optional[int], Optional[int]]:
+    return _int(usage.get("prompt_tokens")), _int(usage.get("completion_tokens"))
 
 
 def _int(value: Any) -> Optional[int]:

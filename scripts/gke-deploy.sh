@@ -4,6 +4,8 @@
 #   IMAGE=asia-south1-docker.pkg.dev/PROJECT/costguard/costguard:TAG scripts/gke-deploy.sh
 #
 # The cluster needs a reserved global static IP named "costguard-ip" (see k8s/README.md).
+# Vertex AI needs no key, but the Workload Identity setup in k8s/README.md must exist first.
+# GCP_PROJECT (optional) overrides the project taken from IMAGE for Vertex and Workload Identity.
 # On the first deploy random passwords are generated into Secrets costguard-db (Postgres) and
 # costguard-auth (the "admin" sign-in); later deploys keep both. Read the sign-in password with:
 #   kubectl -n costguard get secret costguard-auth -o jsonpath='{.data.password}' | base64 -d
@@ -26,8 +28,14 @@ if ! kubectl -n "$NS" get secret costguard-auth >/dev/null 2>&1; then
   echo "created Secret costguard-auth (sign in as admin; password in the Secret)"
 fi
 
+# The overlay keeps the Google Cloud project id out of git as the placeholder PROJECT_ID (Workload
+# Identity annotation, VERTEX_PROJECT). Take it from GCP_PROJECT, else from the image path
+# REGION-docker.pkg.dev/PROJECT/REPO/NAME:TAG.
+PROJECT="${GCP_PROJECT:-$(printf '%s' "$IMAGE" | cut -d/ -f2)}"
+[[ "$PROJECT" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || { echo "FAIL: cannot determine the project id; set GCP_PROJECT"; exit 1; }
+
 # Every workload image is the placeholder costguard:latest in the base; point it at the registry.
-kubectl kustomize k8s/overlays/gke | sed "s#image: costguard:latest#image: ${IMAGE}#" | kubectl apply -f -
+kubectl kustomize k8s/overlays/gke | sed -e "s#image: costguard:latest#image: ${IMAGE}#" -e "s#PROJECT_ID#${PROJECT}#g" | kubectl apply -f -
 
 for d in postgres jaeger otel-collector costguard-api costguard-runner; do
   kubectl -n "$NS" rollout status "deployment/$d" --timeout=600s

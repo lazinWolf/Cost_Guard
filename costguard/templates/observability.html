@@ -45,13 +45,8 @@
   <p class="muted" style="margin-top: 0.2rem;">Send a query through the CostGuard unified LLM engine to trigger live inference, RAG retrieval, and immediate trace generation.</p>
   <div style="display: flex; gap: 0.75rem; margin-top: 1rem; flex-wrap: wrap;">
     <select id="provider-input" title="Model provider. Real providers use your API keys and quota.">
-      <option value="simulator" selected>simulator (offline, no quota)</option>
-      <option value="ollama">ollama</option>
-      <option value="groq">groq</option>
-      <option value="gemini">gemini</option>
-      <option value="openrouter">openrouter</option>
-      <option value="openai">openai</option>
-      <option value="gateway">gateway</option>
+      {% set labels = {"simulator": "simulator (offline, no quota)", "vertex": "vertex (Google Cloud, no key)"} %}
+      {% for name in providers %}<option value="{{ name }}"{% if loop.first %} selected{% endif %}>{{ labels.get(name, name) }}</option>{% endfor %}
     </select>
     <input id="model-input" type="text" placeholder="model (provider default)" title="Model ID; blank uses the provider's default (for Ollama, name an installed model)" style="width: 220px;">
     <input id="prompt-input" type="text" placeholder="Ask a question (e.g., 'How does CostGuard gate CI/CD regressions?' or 'What are valid step kinds?')" value="How does CostGuard gate regressions in CI/CD?" style="flex: 1; min-width: 280px;">

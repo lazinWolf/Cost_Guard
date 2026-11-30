@@ -16,6 +16,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from . import auth, db
+from .llm import LLMClient
 from .observability import tracer
 
 router = APIRouter()
@@ -37,9 +38,15 @@ def _safe(load, default):
         return default
 
 
+def _example_spec() -> str:
+    # Prefill forms with a model this deployment can run: Vertex when configured (GKE), otherwise
+    # the mock-provider example used by the local demo stack.
+    name = "experiment_vertex.json" if "vertex" in LLMClient.configured_providers() else "experiment_baseline.json"
+    return (root / "examples" / name).read_text()
+
+
 def _example_pricing() -> str:
-    example = json.loads((root / "examples" / "experiment_baseline.json").read_text())
-    return json.dumps(example["pricing"], indent=2)
+    return json.dumps(json.loads(_example_spec())["pricing"], indent=2)
 
 
 @router.get("/login", response_class=HTMLResponse)
@@ -92,6 +99,10 @@ def connections(request: Request):
     from .api import gateway_status
     return templates.TemplateResponse(request, "connections.html", {
         "gateway": gateway_status(), "analyst": _safe(db.get_analyst_settings, None),
+        # Vertex models priced in examples/pricing_vertex.json, offered when Vertex is configured.
+        "vertex_models": [f"vertex/{entry['model']}" for entry in
+                          json.loads((root / "examples" / "pricing_vertex.json").read_text())["entries"]]
+        if "vertex" in LLMClient.configured_providers() else [],
     })
 
 
@@ -99,6 +110,7 @@ def connections(request: Request):
 def observability_page(request: Request):
     return templates.TemplateResponse(request, "observability.html", {
         "traces": tracer.list_traces(limit=25), "metrics": tracer.get_metrics(),
+        "providers": LLMClient.configured_providers(),
     })
 
 
@@ -128,7 +140,7 @@ def investigation_page(request: Request, investigation_id: str):
 @router.get("/experiments", response_class=HTMLResponse)
 def experiments(request: Request):
     return templates.TemplateResponse(request, "experiments.html", {
-        "example": (root / "examples" / "experiment_baseline.json").read_text(),
+        "example": _example_spec(),
         "jobs": _safe(lambda: db.list_jobs(limit=25), []), "suites": _safe(db.list_suites, []),
     })
 

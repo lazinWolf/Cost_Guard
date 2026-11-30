@@ -1,18 +1,13 @@
 """Run persisted investigations without replaying a lost or cancelled lease."""
 
-import os
 import threading
-
-import httpx
 
 from . import db
 from .execution import ExperimentSpec
+from .gateway import gateway_headers, open_client
 from .investigation import AnalystSettings, EvidenceTools, investigate
 
-
-def gateway_headers() -> dict:
-    key = os.environ.get("BIFROST_VIRTUAL_KEY", "")
-    return {"Content-Type": "application/json", **({"x-bf-vk": key} if key else {})}
+__all__ = ["execute_investigation", "gateway_headers"]
 
 
 def execute_investigation(investigation_id: str) -> None:
@@ -41,10 +36,9 @@ def execute_investigation(investigation_id: str) -> None:
             return
         source = row["request"].get("source_spec")
         tools = EvidenceTools(saved, left, right, ExperimentSpec.model_validate(source) if source else None)
-        with httpx.Client(base_url=os.environ.get("GATEWAY_URL") or "http://bifrost:8080",
-                          headers=gateway_headers()) as client:
-            result = investigate(row["request"]["question"],
-                AnalystSettings.model_validate(row["request"]["analyst"]), tools, client,
+        analyst = AnalystSettings.model_validate(row["request"]["analyst"])
+        with open_client(analyst.provider) as client:
+            result = investigate(row["request"]["question"], analyst, tools, client,
                 progress=lambda result: db.update_investigation(investigation_id, result=result),
                 should_continue=lambda: (db.get_investigation(investigation_id) or {}).get("state") == "running")
         db.update_investigation(investigation_id, result=result, state=result["state"], error=result["error"])
