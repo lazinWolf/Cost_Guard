@@ -6,7 +6,6 @@ import com.google.gson.annotations.SerializedName
 data class TelemetryMetrics(
     @SerializedName("total_traces") val totalTraces: Int = 0,
     @SerializedName("total_spans") val totalSpans: Int = 0,
-    @SerializedName("synthetic_traces") val syntheticTraces: Int = 0,
     @SerializedName("simulated_llm_calls") val simulatedLlmCalls: Int = 0,
     @SerializedName("mean_latency_ms") val meanLatencyMs: Double? = null,
     @SerializedName("p50_latency_ms") val p50LatencyMs: Double? = null,

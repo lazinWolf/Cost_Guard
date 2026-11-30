@@ -135,7 +135,7 @@ class LLMWorkingTests(unittest.TestCase):
 
 class ObservabilityTests(unittest.TestCase):
     def setUp(self):
-        self.tracer = ObservabilityTracer(max_traces=50, seed_demo=False)
+        self.tracer = ObservabilityTracer(max_traces=50)
 
     def test_trace_and_nested_span_hierarchy(self):
         with self.tracer.start_trace("parent_task_flow") as trace:
@@ -183,15 +183,14 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(attrs["prompt_tokens"], {"intValue": "3"})
         self.assertEqual(attrs["simulated"], {"boolValue": True})
 
-    def test_no_demo_traces_or_invented_metrics_outside_demo_mode(self):
-        metrics = ObservabilityTracer(seed_demo=False).get_metrics()
+    def test_no_seeded_traces_or_invented_metrics(self):
+        metrics = ObservabilityTracer().get_metrics()
         self.assertEqual(metrics["total_traces"], 0)
         self.assertIsNone(metrics["avg_ttft_ms"])
         self.assertIsNone(metrics["tokens_per_second"])
-        self.assertEqual(ObservabilityTracer(seed_demo=True).get_metrics()["synthetic_traces"], 2)
 
     def test_throughput_excludes_ttft_and_simulated_calls(self):
-        tracer_ = ObservabilityTracer(seed_demo=False)
+        tracer_ = ObservabilityTracer()
         with tracer_.start_trace("t"):
             with tracer_.start_span("real", kind="llm", attributes={"completion_tokens": 60, "ttft_ms": 7000.0}) as real:
                 pass
@@ -204,7 +203,7 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(metrics["avg_ttft_ms"], 7000.0)
 
     def test_otlp_push_batches_on_one_thread(self):
-        tracer_ = ObservabilityTracer(seed_demo=False)
+        tracer_ = ObservabilityTracer()
         batches, threads = [], set()
 
         def fake_export(endpoint=None, traces=None):
@@ -226,7 +225,7 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(tracer_.get_metrics()["otlp_export"]["exported"], 20)
 
     def test_percentiles_use_nearest_rank(self):
-        tracer_ = ObservabilityTracer(seed_demo=False)
+        tracer_ = ObservabilityTracer()
         for latency in (450.0, 1150.0):
             with tracer_.start_trace("t") as trace:
                 pass
@@ -241,7 +240,7 @@ class ObservabilityTests(unittest.TestCase):
                          ("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"))
         for bad in ("00-zz-yy-01", "00-" + "0" * 32 + "-00f067aa0ba902b7-01", "garbage"):
             self.assertEqual(extract_w3c_trace_context({"traceparent": bad}), (None, None))
-        tracer_ = ObservabilityTracer(seed_demo=False)
+        tracer_ = ObservabilityTracer()
         with tracer_.start_trace("t", trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
                                  remote_parent_span_id="00f067aa0ba902b7") as trace:
             with tracer_.start_span("s") as span:

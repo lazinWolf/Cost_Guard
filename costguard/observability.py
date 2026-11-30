@@ -258,7 +258,7 @@ def _otel_attribute(key: str, value: Any) -> Dict[str, Any]:
 class ObservabilityTracer:
     """Central Telemetry and Tracing Collector."""
 
-    def __init__(self, max_traces: int = 500, seed_demo: Optional[bool] = None):
+    def __init__(self, max_traces: int = 500):
         self._traces: List[Trace] = []
         self._lock = threading.Lock()
         self._export_queue: "queue.Queue[Trace]" = queue.Queue(maxsize=EXPORT_QUEUE_SIZE)
@@ -267,10 +267,6 @@ class ObservabilityTracer:
         self.export_stats = {"exported": 0, "failed": 0, "dropped": 0}
         self.max_traces = max_traces
         self._cached_metrics: Optional[Dict[str, Any]] = None
-        if seed_demo is None:
-            seed_demo = os.environ.get("COSTGUARD_DEMO") == "1"
-        if seed_demo:
-            self._seed_demo_traces()
 
     def start_trace(self, name: str, metadata: Optional[Dict[str, Any]] = None, *,
                     trace_id: Optional[str] = None,
@@ -374,7 +370,6 @@ class ObservabilityTracer:
             res = {
                 "total_traces": len(traces),
                 "total_spans": len(all_spans),
-                "synthetic_traces": sum(1 for t in traces if t.metadata.get("synthetic")),
                 "simulated_llm_calls": sum(1 for s in llm_spans if s.attributes.get("simulated")),
                 "mean_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
                 "p50_latency_ms": _percentile(latencies, 0.50),
@@ -442,138 +437,6 @@ class ObservabilityTracer:
                 return res.status_code in (200, 202)
         except Exception:
             return False
-
-    def _seed_demo_traces(self):
-        """Seed representative traces so UI and telemetry are functional immediately."""
-        now = time.time()
-        # Seed 1: RAG Code Q&A Trace
-        t1 = Trace(trace_id="trc-rag-qa-01", name="rag_pipeline_query", start_time=now - 120)
-        s1_root = Span(
-            span_id="spn-root-1",
-            trace_id=t1.trace_id,
-            name="rag_task_execution",
-            kind="workflow",
-            start_time=now - 120,
-            end_time=now - 119.55,
-            latency_ms=450.0,
-            status="ok",
-            attributes={"task": "codebase_qa", "query": "How does CostGuard gate economic regressions?"},
-        )
-        s1_retrieval = Span(
-            span_id="spn-ret-1",
-            trace_id=t1.trace_id,
-            parent_span_id="spn-root-1",
-            name="semantic_retrieval",
-            kind="retrieval",
-            start_time=now - 120,
-            end_time=now - 119.92,
-            latency_ms=80.0,
-            status="ok",
-            attributes={"top_k": 2, "retrieved_chunks": 2, "retrieved_tokens": 224, "sources": "README.md, VISION.md"},
-        )
-        s1_llm = Span(
-            span_id="spn-llm-1",
-            trace_id=t1.trace_id,
-            parent_span_id="spn-root-1",
-            name="llm_inference:gpt-4o-mini",
-            kind="llm",
-            start_time=now - 119.92,
-            end_time=now - 119.57,
-            latency_ms=350.0,
-            status="ok",
-            attributes={
-                "provider": "openai-compatible",
-                "model": "gpt-4o-mini",
-                "prompt_tokens": 600,
-                "completion_tokens": 200,
-                "ttft_ms": 22.4,
-                "tokens_per_sec": 48.2,
-                "cost_usd": 0.02100,
-            },
-        )
-        s1_eval = Span(
-            span_id="spn-eval-1",
-            trace_id=t1.trace_id,
-            parent_span_id="spn-root-1",
-            name="policy_evaluator",
-            kind="evaluation",
-            start_time=now - 119.57,
-            end_time=now - 119.55,
-            latency_ms=20.0,
-            status="ok",
-            attributes={"quality_score": 0.85, "policy_status": "pass"},
-        )
-        t1.root_span_id = "spn-root-1"
-        t1.spans = [s1_root, s1_retrieval, s1_llm, s1_eval]
-        t1.end_time = now - 119.55
-        t1.latency_ms = 450.0
-        t1.metadata["synthetic"] = True
-        self._traces.append(t1)
-
-        # Seed 2: Bloated PR Regression Trace (Candidate k=8)
-        t2 = Trace(trace_id="trc-bloated-pr-02", name="pr_ci_regression_eval", start_time=now - 60)
-        s2_root = Span(
-            span_id="spn-root-2",
-            trace_id=t2.trace_id,
-            name="ci_cd_pr_gate",
-            kind="workflow",
-            start_time=now - 60,
-            end_time=now - 58.85,
-            latency_ms=1150.0,
-            status="ok",
-            attributes={"pr_number": 42, "experiment": "k=8 context expansion"},
-        )
-        s2_retrieval = Span(
-            span_id="spn-ret-2",
-            trace_id=t2.trace_id,
-            parent_span_id="spn-root-2",
-            name="semantic_retrieval_bloated",
-            kind="retrieval",
-            start_time=now - 60,
-            end_time=now - 59.78,
-            latency_ms=220.0,
-            status="ok",
-            attributes={"top_k": 8, "retrieved_chunks": 8, "retrieved_tokens": 2300, "warning": "context inflation"},
-        )
-        s2_llm = Span(
-            span_id="spn-llm-2",
-            trace_id=t2.trace_id,
-            parent_span_id="spn-root-2",
-            name="llm_inference:gpt-4o-mini",
-            kind="llm",
-            start_time=now - 59.78,
-            end_time=now - 58.87,
-            latency_ms=910.0,
-            status="ok",
-            attributes={
-                "provider": "openai-compatible",
-                "model": "gpt-4o-mini",
-                "prompt_tokens": 2400,
-                "completion_tokens": 220,
-                "ttft_ms": 38.5,
-                "tokens_per_sec": 34.1,
-                "cost_usd": 0.04920,
-            },
-        )
-        s2_eval = Span(
-            span_id="spn-eval-2",
-            trace_id=t2.trace_id,
-            parent_span_id="spn-root-2",
-            name="policy_gate_check",
-            kind="evaluation",
-            start_time=now - 58.87,
-            end_time=now - 58.85,
-            latency_ms=20.0,
-            status="error",
-            attributes={"policy_status": "fail", "violation": "cost increase 134.29% exceeds 25%"},
-        )
-        t2.root_span_id = "spn-root-2"
-        t2.spans = [s2_root, s2_retrieval, s2_llm, s2_eval]
-        t2.end_time = now - 58.85
-        t2.latency_ms = 1150.0
-        t2.status = "error"
-        t2.metadata["synthetic"] = True
-        self._traces.append(t2)
 
 
 # Global singleton tracer
