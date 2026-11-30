@@ -1,9 +1,9 @@
-# Google Kubernetes Engine: the base behind a Google Cloud external HTTP load balancer on a
-# reserved global static IP named "costguard-ip".
+# Google Kubernetes Engine: the base behind a Google Cloud external HTTPS load balancer on a
+# reserved global static IP named "costguard-ip", with sign-in required (costguard/auth.py).
 #
 # Deploy with scripts/gke-deploy.sh, not `kubectl apply -k` directly: the script substitutes the
-# image from Artifact Registry and creates the database Secret with a random password on the first
-# deploy (the base placeholder Secret is removed here so it can never overwrite the real one).
+# image from Artifact Registry and, on the first deploy, creates the database and sign-in Secrets
+# with random passwords (the base placeholder Secret is removed so it can never overwrite them).
 #
 # No model gateway is deployed: comparisons, gates, artifacts, the UI, API, CLI and traces work;
 # runner experiments need GATEWAY_URL pointed at a configured OpenAI-compatible gateway.
@@ -13,6 +13,7 @@ namespace: costguard
 resources:
   - namespace.yaml
   - ../../base
+  - https.yaml
 patches:
   - patch: |-
       $patch: delete
@@ -33,6 +34,8 @@ patches:
         value:
           kubernetes.io/ingress.class: gce
           kubernetes.io/ingress.global-static-ip-name: costguard-ip
+          networking.gke.io/managed-certificates: costguard-cert
+          networking.gke.io/v1beta1.FrontendConfig: costguard-frontend
   - target:
       kind: Service
       name: costguard-service
@@ -41,3 +44,15 @@ patches:
         path: /metadata/annotations
         value:
           cloud.google.com/neg: '{"ingress": true}'
+  - target:
+      kind: Deployment
+      name: costguard-api
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: COSTGUARD_AUTH_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: costguard-auth
+              key: password

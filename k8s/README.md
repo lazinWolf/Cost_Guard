@@ -5,7 +5,7 @@ k8s/
   base/              app (2 replicas) + runner, Postgres 17 (PVC), OpenTelemetry Collector, Jaeger,
                      Service, nginx Ingress. No namespace; overlays set it.
   overlays/kind/     local cluster: namespace, demo mode, Bifrost gateway + mock provider
-  overlays/gke/      Google Kubernetes Engine: GCE load balancer on a reserved static IP, real Secret
+  overlays/gke/      Google Kubernetes Engine: HTTPS load balancer on a static IP, sign-in required
 ```
 
 **Status.** The kind overlay is deployed and smoke-tested by CI on every pull request
@@ -36,15 +36,28 @@ Deployed by `scripts/gke-deploy.sh` (locally, or by `cd.yaml` on every push to `
 IMAGE=REGION-docker.pkg.dev/PROJECT/costguard/costguard:TAG scripts/gke-deploy.sh
 ```
 
-It creates Secret `costguard-db` with a random password on the first deploy (and never replaces
-it), applies the overlay with the image substituted, waits for the rollouts and smoke-tests the API.
-The public address is the Ingress's static IP (`kubectl -n costguard get ingress`).
+On the first deploy it creates Secrets `costguard-db` (Postgres) and `costguard-auth` (sign-in)
+with random passwords, and never replaces them. It applies the overlay with the image
+substituted, waits for the rollouts, and smoke-tests the API, including that it refuses
+unauthenticated requests.
+
+**Public access.** The site is HTTPS only (plain HTTP redirects) with a Google-managed
+certificate for `136-82-191-177.sslip.io`, a wildcard DNS name for the static IP; use your own
+domain by pointing it at the IP and editing `overlays/gke/https.yaml`. Every page and API call
+needs sign-in (`costguard/auth.py`): user `admin`, password from
+`kubectl -n costguard get secret costguard-auth -o jsonpath='{.data.password}' | base64 -d`.
+Browsers get a session cookie; scripts use Basic auth (`curl -u admin:PASSWORD`). Rotate the
+password by editing the Secret and restarting `costguard-api` (this signs everyone out). Only
+`/health` and `/api/v1/ready` are open, for the load balancer's health checks.
 
 One-time setup, for reference (what the current deployment uses):
 - a zonal Standard cluster with one `e2-standard-2` Spot node and Workload Identity
   (`--workload-pool=PROJECT.svc.id.goog`);
 - an Artifact Registry Docker repository `costguard`;
 - a global static IP: `gcloud compute addresses create costguard-ip --global`;
+- the default network's `default-allow-ssh`, `-rdp` and `-icmp` firewall rules deleted (nothing
+  needs them; the load balancer's health checks have their own GKE-managed rule);
+- a billing budget with email alerts at 50%, 90% and 100%;
 - for CD, a `github-deployer` service account (`roles/container.developer`, Artifact Registry
   writer on the repository) and a Workload Identity Federation provider that only accepts this
   repository's `main` branch. The workflow reads `GCP_PROJECT`, `GCP_REGION`, `GKE_CLUSTER`,
@@ -67,6 +80,6 @@ Jaeger is not exposed: `kubectl -n costguard port-forward svc/jaeger 16686:16686
 Secrets in `base/secret.yaml` are placeholders (`change-me`). Replace them for anything but a
 throwaway cluster.
 
-Not included yet: HTTPS (needs a domain), backups, an HPA (the in-process tracer is per pod), and a persistent trace
+Not included yet: backups, an HPA (the in-process tracer is per pod), and a persistent trace
 store.
 

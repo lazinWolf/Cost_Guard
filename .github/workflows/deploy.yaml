@@ -33,8 +33,9 @@ jobs:
           kubectl kustomize k8s/overlays/gke > rendered/gke.yaml
 
       - name: Validate Kubernetes manifests
+        # GKE's ManagedCertificate and FrontendConfig have no published schema; they are skipped.
         run: |
-          docker run --rm -v "$PWD/rendered:/w:ro" "$KUBECONFORM_IMAGE" -strict -summary /w
+          docker run --rm -v "$PWD/rendered:/w:ro" "$KUBECONFORM_IMAGE" -strict -summary -ignore-missing-schemas /w
 
   kind:
     needs: validate
