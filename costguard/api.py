@@ -10,7 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import Field
 
-from . import db, providers, trace_store
+from . import db, limits, providers, trace_store
 from .analysis import _compare, _mean
 from .economics import case_cost, compare_artifacts
 from .execution import ExecutionArtifact, ExperimentSpec
@@ -72,8 +72,9 @@ def start_investigation(data: InvestigationInput):
                    or {case.case_id for case in source.cases} != {case.case_id for case in artifact.cases}
                    or source.suite_id != artifact.suite_id):
         source = None
-    return {"investigation_id": db.create_investigation(data.report_id, data.question,
-            AnalystSettings.model_validate(settings), source)}
+    analyst = AnalystSettings.model_validate(settings)
+    limits.check_investigation(analyst.provider)
+    return {"investigation_id": db.create_investigation(data.report_id, data.question, analyst, source)}
 
 
 @router.get("/investigations")
@@ -99,7 +100,7 @@ def stop_investigation(investigation_id: str):
 @router.post("/investigations/{investigation_id}/run-proposal")
 def run_proposal(investigation_id: str):
     try:
-        return {"job_id": db.run_investigation_proposal(investigation_id)}
+        return {"job_id": db.run_investigation_proposal(investigation_id, check=limits.check_run)}
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -202,6 +203,7 @@ def baseline(suite_id: str):
 @router.post("/jobs")
 def start_job(spec: ExperimentSpec):
     _known_provider(spec.provider)
+    limits.check_run(spec)
     return {"job_id": db.create_job(spec)}
 
 
@@ -309,6 +311,7 @@ def llm_chat(data: ChatInput):
     """Traced chat completion. Simulated responses are labelled; provider errors return 502."""
     if sum(len(m.content) for m in data.messages) > 100_000:
         raise HTTPException(413, "messages are too large")
+    limits.check_chat(data.provider)
     try:
         res = default_llm_client.chat_completion(
             messages=[m.model_dump() for m in data.messages], model=data.model, provider=data.provider,

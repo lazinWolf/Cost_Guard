@@ -510,6 +510,20 @@ def create_investigation(report_id: str, question: str, analyst, source=None) ->
     return investigation_id
 
 
+def count_paid_work(since: datetime) -> dict:
+    """Runs and investigations on a real provider (not the simulator), for the spending limits."""
+    paid_job = JobRow.spec["provider"].astext != "simulator"
+    paid_investigation = InvestigationRow.request["analyst"]["provider"].astext != "simulator"
+    with session_scope() as session:
+        def count(*where) -> int:
+            return int(session.scalar(select(func.count()).where(*where)) or 0)
+        return {
+            "active_jobs": count(paid_job, JobRow.state.in_(("queued", "running"))),
+            "recent_jobs": count(paid_job, JobRow.created_at >= since),
+            "recent_investigations": count(paid_investigation, InvestigationRow.created_at >= since),
+        }
+
+
 def _investigation_view(row: InvestigationRow) -> dict:
     return {"id": row.id, "report_id": row.report_id, "state": row.state,
             "request": row.request, "result": row.result, "error": row.error,
@@ -605,8 +619,10 @@ def cancel_investigation(investigation_id: str) -> bool:
     return True
 
 
-def run_investigation_proposal(investigation_id: str) -> str:
-    """The explicit execution action is idempotent to avoid duplicate paid jobs."""
+def run_investigation_proposal(investigation_id: str, check=None) -> str:
+    """The explicit execution action is idempotent to avoid duplicate paid jobs.
+
+    `check(spec)` may refuse a new job (the spending limits) by raising."""
     with session_scope() as session:
         row = session.get(InvestigationRow, investigation_id, with_for_update=True)
         if row is None:
@@ -616,6 +632,8 @@ def run_investigation_proposal(investigation_id: str) -> str:
         if row.state != "completed" or not row.result.get("proposal"):
             raise ValueError("completed investigation has no executable proposal")
         spec = ExperimentSpec.model_validate(row.result["proposal"]["spec"])
+        if check is not None:
+            check(spec)
         job_id = str(uuid4())
         session.add(JobRow(id=job_id, state="queued", spec=_json(spec), total=len(spec.cases)))
         session.flush()
