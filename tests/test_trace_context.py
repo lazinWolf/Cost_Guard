@@ -157,7 +157,7 @@ class SpanOffsetTests(unittest.TestCase):
         self.assertEqual(span.offset_ms(0.5), 500.0)
 
     def test_sequential_spans_have_increasing_offsets(self):
-        tracer_ = ObservabilityTracer(seed_demo=False)
+        tracer_ = ObservabilityTracer()
         with tracer_.start_trace("t"):
             with tracer_.start_span("one"):
                 pass
@@ -168,7 +168,7 @@ class SpanOffsetTests(unittest.TestCase):
         self.assertGreaterEqual(spans[1]["offset_ms"], spans[0]["offset_ms"])
 
     def test_otlp_export_times_are_consistent_with_offsets(self):
-        tracer_ = ObservabilityTracer(seed_demo=False)
+        tracer_ = ObservabilityTracer()
         trace = Trace(trace_id=TRACE, name="n", start_time=100.0)
         root = Span(span_id=PARENT, trace_id=TRACE, name="root", kind="workflow",
                     start_time=100.0, end_time=101.0)
@@ -197,7 +197,7 @@ class SpanOffsetTests(unittest.TestCase):
             Span(span_id="s3", trace_id="trc-w", name="overrun", kind="llm", start_time=100.3,
                  end_time=101.3, latency_ms=1000.0),
         ]
-        tracer_ = ObservabilityTracer(seed_demo=False)
+        tracer_ = ObservabilityTracer()
         tracer_._traces.append(trace)
         from unittest.mock import patch
         with patch.object(web, "tracer", tracer_), patch("costguard.db.is_db_online", return_value=True):

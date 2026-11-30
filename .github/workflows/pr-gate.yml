@@ -1,8 +1,16 @@
 name: CostGuard PR gate
 
-# Measures the repository's RAG workload (costguard.workload.json) at the base commit and at the
-# pull request head, then gates the change with the ECSO engine. Policy and pricing are read from
-# the base commit, so a pull request cannot relax the limits it is judged by.
+# Two gates, both judged by the base commit's engine, policy and pricing (a pull request cannot
+# relax the limits it is judged by):
+#  1. The RAG workload (costguard.workload.json), measured at base and head on the offline
+#     simulator: exact token counts for the text sent, illustrative prices. Catches context and
+#     prompt growth on every PR, for free.
+#  2. The support suite on a real model. When a PR changes the deployed support-bot configuration
+#     (examples/support_suite/baseline.json), it must also commit a run of that configuration
+#     measured on Vertex (examples/support_suite/measured/baseline.json, provider-reported tokens;
+#     see that folder's README). The run is checked against the spec (model, prompt, case
+#     fingerprint, all cases ok) and gated against the base's recorded run with real Vertex prices.
+#     A spec change without a matching run is inconclusive, which blocks the merge.
 on:
   pull_request:
     branches: [main]
@@ -71,10 +79,48 @@ jobs:
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           [ -f report.md ] && cat report.md >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Gate the recorded support-suite run
+        id: suite
+        run: |
+          S=examples/support_suite
+          if [ ! -f "base/$S/measured/baseline.json" ]; then
+            echo "::warning::The base commit has no recorded support-suite run; this gate is skipped."; exit 0
+          fi
+          if cmp -s "base/$S/baseline.json" "head/$S/baseline.json" \
+             && cmp -s "base/$S/measured/baseline.json" "head/$S/measured/baseline.json"; then
+            echo "The support-bot configuration and its recorded run are unchanged; nothing to gate." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          engine=base
+          if ! grep -q '"verify"' base/costguard/__main__.py; then
+            engine=head; echo "::warning::The base engine predates 'costguard verify'; the PR head's is used."
+          fi
+          set +e
+          (cd "$engine" && python -m costguard verify --spec "../head/$S/baseline.json" \
+            --artifact "../head/$S/measured/baseline.json") > verify.json
+          if [ $? -ne 0 ]; then
+            { echo "# CostGuard support suite: inconclusive"; echo
+              echo "The PR changes the support-bot configuration, but \`$S/measured/baseline.json\` is not a"
+              echo "complete run of it. Measure it again (see \`$S/README.md\`) and commit the result."; echo
+              python -c "import json; [print('-', r) for r in json.load(open('verify.json'))['reasons']]"
+            } > suite-report.md
+            code=2
+          else
+            (cd base && python -m costguard gate --baseline "$S/measured/baseline.json" \
+              --candidate "../head/$S/measured/baseline.json" --pricing examples/pricing_vertex.json \
+              --policy examples/policy.json --monthly-requests 250000 \
+              --json-output ../suite-report.json --markdown-output ../suite-report.md)
+            code=$?
+            sed -i '1s/^# CostGuard comparison/# CostGuard support suite (recorded Vertex runs)/' suite-report.md
+          fi
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          cat suite-report.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Comment on pull request
         # Fork PRs get a read-only token; the job summary still carries the report.
         if: >-
-          always() && steps.gate.outputs.exit_code != '' && github.event_name == 'pull_request' &&
+          always() && (steps.gate.outputs.exit_code != '' || steps.suite.outputs.exit_code != '') &&
+          github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
         continue-on-error: true
         uses: actions/github-script@v7
@@ -82,7 +128,10 @@ jobs:
           script: |
             const fs = require('fs');
             const marker = '<!-- costguard-gate -->';
-            const body = `${marker}\n${fs.readFileSync('report.md', 'utf8')}\n<sub>Commit ${'${{ github.event.pull_request.head.sha }}'.slice(0, 7)} · exit code ${{ steps.gate.outputs.exit_code }} (0 pass, 1 fail, 2 inconclusive)</sub>`;
+            const reports = ['report.md', 'suite-report.md'].filter(f => fs.existsSync(f))
+              .map(f => fs.readFileSync(f, 'utf8')).join('\n---\n');
+            const codes = 'RAG workload ${{ steps.gate.outputs.exit_code || '-' }} · support suite ${{ steps.suite.outputs.exit_code || '-' }}';
+            const body = `${marker}\n${reports}\n<sub>Commit ${'${{ github.event.pull_request.head.sha }}'.slice(0, 7)} · exit codes: ${codes} (0 pass, 1 fail, 2 inconclusive, - not run)</sub>`;
             const { owner, repo } = context.repo;
             const issue_number = context.issue.number;
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
@@ -99,13 +148,21 @@ jobs:
             candidate.json
             report.json
             report.md
+            verify.json
+            suite-report.json
+            suite-report.md
           if-no-files-found: ignore
 
-      - name: Enforce verdict
-        if: steps.gate.outputs.exit_code != ''
+      - name: Enforce verdicts
         run: |
-          case "${{ steps.gate.outputs.exit_code }}" in
-            0) echo "CostGuard gate passed." ;;
-            1) echo "::error::CostGuard gate failed: the change regresses cost per successful outcome beyond policy."; exit 1 ;;
-            *) echo "::error::CostGuard gate is inconclusive: the evidence cannot support a verdict."; exit 1 ;;
-          esac
+          status=0
+          for pair in "RAG workload:${{ steps.gate.outputs.exit_code }}" "Support suite:${{ steps.suite.outputs.exit_code }}"; do
+            name=${pair%%:*}; code=${pair#*:}
+            case "$code" in
+              "") echo "$name: not gated." ;;
+              0) echo "$name: passed." ;;
+              1) echo "::error::$name gate failed: the change regresses cost per successful outcome beyond policy."; status=1 ;;
+              *) echo "::error::$name gate is inconclusive: the evidence cannot support a verdict."; status=1 ;;
+            esac
+          done
+          exit $status

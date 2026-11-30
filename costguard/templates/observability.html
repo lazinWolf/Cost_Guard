@@ -35,7 +35,7 @@
   <div class="card" style="border-top: 4px solid {% if metrics.error_rate_percent %}#e11d48{% else %}#16a34a{% endif %};">
     <h2 style="font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; color: #586a66; margin: 0 0 0.5rem;">Error Rate</h2>
     <div class="metric" style="color: {% if metrics.error_rate_percent %}#be123c{% else %}#15803d{% endif %};">{{ "%s%%"|format(metrics.error_rate_percent) if metrics.error_rate_percent is not none else "n/a" }}</div>
-    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">{{ metrics.total_traces }} traces ({{ metrics.total_spans }} spans){% if metrics.synthetic_traces %} · {{ metrics.synthetic_traces }} synthetic demo traces{% endif %}</p>
+    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">{{ metrics.total_traces }} traces ({{ metrics.total_spans }} spans)</p>
   </div>
 </div>
 
@@ -84,7 +84,7 @@
         {% for t in traces %}
         <tr style="cursor: pointer;" onclick="toggleWaterfall('{{ t.trace_id }}')">
           <td><code style="font-weight: 600; color: #165e4b;">{{ t.trace_id }}</code></td>
-          <td><strong>{{ t.name }}</strong>{% if t.metadata and t.metadata.synthetic %} <span class="muted" style="font-size: 0.75rem;">(synthetic demo)</span>{% endif %}</td>
+          <td><strong>{{ t.name }}</strong></td>
           <td><span class="status {{ t.status }}">{{ t.status.upper() }}</span></td>
           <td>{{ t.span_count }} spans</td>
           <td><strong>{{ t.latency_ms }} ms</strong></td>

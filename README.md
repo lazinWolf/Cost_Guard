@@ -35,7 +35,7 @@ measure ──► ExecutionArtifact ──► compare + gate ──► same verd
 | --- | --- |
 | Comparison engine, ECSO gate, evidence rules | Tested (unit tests) |
 | CLI (`gate`, `measure`, `run`, `import`, …), REST API, web UI, Postgres job queue and runner, LLM investigator, MCP server | Tested end to end on the Compose stack (`tests/e2e.py`, run in CI) |
-| PR gate workflow (`.github/workflows/pr-gate.yml`) | Runs on pull requests; locally reproducible with `simulate_pr_bot.py` |
+| PR gate workflow (`.github/workflows/pr-gate.yml`) | Runs on pull requests; locally reproducible with `costguard measure` + `gate` (Quickstart) |
 | Offline simulator and its prices | Illustrative. Token counts are exact for the text sent, prices are made up, and no model is called. Output says so |
 | RAG Q&A demo (`costguard/rag_qa.py`) | A small lexical retriever over this repo's docs; it is the workload CI measures |
 | Android client (`android/`) | Not compiled here or in CI (no Gradle wrapper); see `android/README.md` |
@@ -49,7 +49,10 @@ measure ──► ExecutionArtifact ──► compare + gate ──► same verd
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
 python -m unittest discover          # no database or API keys needed
-python simulate_pr_bot.py            # the CI gate, locally: top_k 2 → 6 fails on ECSO
+python -m costguard measure --output base.json     # the CI gate, locally: top_k 2 → 6 fails on ECSO
+python -m costguard measure --workload examples/workload_top_k6.json --output pr.json
+python -m costguard gate --baseline base.json --candidate pr.json \
+    --pricing examples/pricing.json --policy examples/policy.json --markdown-output report.md
 ```
 
 ### Full stack (Postgres, API/UI, runner, OpenTelemetry Collector, Jaeger)
@@ -146,6 +149,12 @@ so a pull request cannot relax its own limits. The report goes to the job summar
 PR comment (skipped for fork PRs). Both `fail` and `inconclusive` fail the check. Change
 `costguard.workload.json` (for example `top_k`) in a PR to see it work.
 
+That measurement runs on the offline simulator: exact tokens, illustrative prices, no model
+quality. For real evidence the same workflow also gates the support suite: a PR that changes the
+deployed support-bot configuration (`examples/support_suite/baseline.json`) must commit a run of
+it measured on Vertex, which `costguard verify` ties to the spec and the gate compares with the
+base's recorded run at Vertex list prices (see `examples/support_suite/README.md`).
+
 ## Other surfaces
 
 - **REST API**: OpenAPI at `/docs`. Artifacts, suites, baselines, jobs, comparisons,
@@ -165,7 +174,7 @@ PR comment (skipped for fork PRs). Both `fail` and `inconclusive` fail the check
   `/observability`, percentiles, and OTLP/JSON export (`/api/v1/observability/otel`). With
   `OTEL_EXPORTER_OTLP_ENDPOINT` set, finished traces are batched to an OpenTelemetry Collector,
   which forwards them to Jaeger (both in the Compose `demo`/`otel` profiles and in `k8s/`). TTFT is reported only for streamed
-  calls; demo traces appear only with `COSTGUARD_DEMO=1` and are tagged synthetic.
+  calls; every trace shown comes from a real request (nothing is seeded).
 - **Providers** (`costguard/providers.py`, one table for the LLM client, the runner and the
   investigator): OpenAI, Gemini (`GEMINI_API_KEY` or `GOOGLE_API_KEY`), Groq, OpenRouter, Vertex AI
   (no key), Ollama (`OLLAMA_BASE_URL`), any OpenAI-compatible endpoint as `gateway` (`GATEWAY_URL`),
@@ -187,8 +196,9 @@ PR comment (skipped for fork PRs). Both `fail` and `inconclusive` fail the check
 
 ## Repository notes
 
-- `demo_rag.py`, `demo_eval.py`, `simulate_pr_bot.py`: runnable demos; every figure they print is
-  computed in the run.
+- `demo_rag.py`: the RAG demo behind the paper's §5.1 figures; every figure it prints is computed
+  in the run. The comparison in `examples/comparison.json` is gated by `POST /compare` and
+  `validate.sh`.
 - `docs/`: the course write-ups (research paper, reports, slides). They describe the design and
   the project's goals; where they differ from this README, the code and this README are current.
 

@@ -74,6 +74,9 @@ def parser() -> argparse.ArgumentParser:
     execute = sub.add_parser("execute", help="Run an experiment spec here (no database) and write an artifact")
     execute.add_argument("spec")
     execute.add_argument("--output", required=True)
+    verify = sub.add_parser("verify", help="Check that an artifact is a complete run of a spec")
+    verify.add_argument("--spec", required=True)
+    verify.add_argument("--artifact", required=True)
     baseline = sub.add_parser("baseline", help="Promote an existing artifact")
     baseline.add_argument("suite_id")
     baseline.add_argument("artifact_id")
@@ -142,6 +145,12 @@ def main(argv=None) -> int:
             failed = sum(case.status != "ok" for case in artifact.cases)
             print(json.dumps({"cases": len(artifact.cases), "failed": failed, "output": args.output}))
             return 0 if failed == 0 and len(artifact.cases) == len(spec.cases) else 2
+        elif args.command == "verify":
+            from .runner import spec_mismatches
+            reasons = spec_mismatches(ExperimentSpec.model_validate(_read(args.spec)),
+                                      ExecutionArtifact.model_validate(_read(args.artifact)))
+            print(json.dumps({"matches": not reasons, "reasons": reasons}))
+            return 0 if not reasons else 2
         elif args.command == "baseline":
             db.set_baseline(args.suite_id, args.artifact_id)
             print(json.dumps({"suite_id": args.suite_id, "artifact_id": args.artifact_id}))
