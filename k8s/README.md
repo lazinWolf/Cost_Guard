@@ -1,16 +1,15 @@
-# Kubernetes and OpenShift
+# Kubernetes
 
 ```
 k8s/
   base/              app (2 replicas) + runner, Postgres 17 (PVC), OpenTelemetry Collector, Jaeger,
                      Service, nginx Ingress. No namespace; overlays set it.
   overlays/kind/     local cluster: namespace, demo mode, Bifrost gateway + mock provider
-openshift/           ImageStream + binary BuildConfig, Route, deploy.sh
 ```
 
 **Status.** The kind overlay is deployed and smoke-tested by CI on every pull request
 (`.github/workflows/deploy.yaml`) and by `scripts/kind-up.sh` locally. The base is what a real
-cluster would run. The OpenShift files are schema-checked but have not been run on a cluster.
+cluster would run.
 
 ## Local cluster (kind)
 
@@ -43,8 +42,3 @@ throwaway cluster.
 Not included yet: TLS, backups, an HPA (the in-process tracer is per pod), and a persistent trace
 store.
 
-## OpenShift
-
-`openshift/deploy.sh` creates the project, uploads the committed tree (`git archive HEAD`) to the
-binary BuildConfig, applies `k8s/base` and the Route, waits for the rollouts and checks
-`/api/v1/ready`.

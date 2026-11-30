@@ -35,12 +35,6 @@ jobs:
         run: |
           docker run --rm -v "$PWD/rendered:/w:ro" "$KUBECONFORM_IMAGE" -strict -summary /w
 
-      - name: Validate OpenShift manifests
-        # Route, ImageStream and BuildConfig have no upstream Kubernetes schema.
-        run: |
-          docker run --rm -v "$PWD/openshift:/w:ro" "$KUBECONFORM_IMAGE" \
-            -strict -summary -ignore-missing-schemas /w
-
   kind:
     needs: validate
     runs-on: ubuntu-latest

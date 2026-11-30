@@ -30,8 +30,6 @@ spec:
     spec:
       containers:
         - name: postgres
-          # Debian variant: its entrypoint supports the arbitrary non-root UID that OpenShift's
-          # restricted SCC assigns (the alpine variant does not).
           image: postgres:17
           ports:
             - containerPort: 5432

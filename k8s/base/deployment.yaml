@@ -1,5 +1,5 @@
-# The image is built from this repository's Dockerfile. "costguard:latest" resolves through the
-# ImageStream on OpenShift; on other clusters push it to a registry and set the image here.
+# The image is built from this repository's Dockerfile. kind loads "costguard:latest" directly;
+# on a real cluster push it to a registry and set the image in an overlay.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

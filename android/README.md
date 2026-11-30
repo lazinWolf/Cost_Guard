@@ -27,7 +27,7 @@ Developed for **AI DevOps (CSE 4011)** by **Nishchay Vashishtha**.
    - Feed of saved comparisons whose gate verdict is `fail` or `inconclusive` (refreshed when the app loads data).
 
 4. **Dynamic Endpoint Settings**:
-   - Configure backend URL dynamically (e.g., `http://10.0.2.2:8000` for Android Emulator, `http://192.168.1.X:8000` for physical device over Wi-Fi, or production OpenShift Route URL `https://costguard.apps.cluster.openshift.com`).
+   - Configure backend URL dynamically (e.g., `http://10.0.2.2:8000` for Android Emulator, `http://192.168.1.X:8000` for physical device over Wi-Fi, or the HTTPS URL of a deployed instance).
 
 ---
 
@@ -76,4 +76,4 @@ python -m uvicorn main:app --host 0.0.0.0 --port 8000
 
 - **Android Emulator**: In the app settings screen, set URL to: `http://10.0.2.2:8000/`
 - **Physical Device**: Set URL to your computer's local Wi-Fi IP address: `http://<YOUR_LAN_IP>:8000/`
-- **OpenShift Cluster**: Set URL to your OpenShift route: `https://<YOUR_OPENSHIFT_ROUTE_URL>/`
+- **Deployed instance**: Set URL to its public address: `https://<YOUR_COSTGUARD_HOST>/`
