@@ -28,6 +28,9 @@ def _quality(answer: str, case: CaseInput) -> tuple[Decimal | None, str | None]:
     return Decimal("1") if passed else Decimal("0"), "exact:v1"
 
 
+OUTPUT_TAG_CHARS = 2000  # answers are kept for review and the investigator, bounded per call
+
+
 def run_case(spec: ExperimentSpec, case: CaseInput, client: httpx.Client,
              should_continue=lambda: True) -> CaseExecution:
     started = time.monotonic()
@@ -59,6 +62,7 @@ def run_case(spec: ExperimentSpec, case: CaseInput, client: httpx.Client,
                 input_tokens: int | None = None
                 output_tokens: int | None = None
                 call_status: Literal["ok", "error"] = "error"
+                tags: dict[str, str] = {}
                 try:
                     response = providers.post_chat(client, spec.provider, {
                         "model": providers.model_id(spec.provider, spec.model),
@@ -69,7 +73,14 @@ def run_case(spec: ExperimentSpec, case: CaseInput, client: httpx.Client,
                     }, timeout=spec.limits.timeout_seconds)
                     response.raise_for_status()
                     data = response.json()
-                    answer = data["choices"][0]["message"]["content"] or ""
+                    choice = data["choices"][0]
+                    answer = choice["message"]["content"] or ""
+                    tags["output"] = answer[:OUTPUT_TAG_CHARS]
+                    if len(answer) > OUTPUT_TAG_CHARS:
+                        tags["output_clipped"] = "true"
+                    if isinstance(choice.get("finish_reason"), str):
+                        # "length" means max_output_tokens cut the answer off.
+                        tags["finish_reason"] = choice["finish_reason"]
                     input_tokens, output_tokens = providers.usage_tokens(spec.provider, data.get("usage"))
                     if input_tokens is not None and output_tokens is not None:
                         call_usage = providers.usage_source(spec.provider)
@@ -84,7 +95,7 @@ def run_case(spec: ExperimentSpec, case: CaseInput, client: httpx.Client,
                     call_id=str(uuid4()), step_id=model_step, provider=spec.provider,
                     model=spec.model, input_tokens=input_tokens,
                     output_tokens=output_tokens, usage_source=call_usage,
-                    status=call_status, latency_ms=elapsed, attempt=attempt,
+                    status=call_status, latency_ms=elapsed, attempt=attempt, tags=tags,
                 ))
                 if call_status == "ok":
                     break

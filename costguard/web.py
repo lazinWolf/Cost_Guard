@@ -110,16 +110,23 @@ def connections(request: Request):
     configured = providers.configured()
     # Suggested analyst models: Vertex models priced in examples/pricing_vertex.json, each other
     # configured provider's default model, and the scripted analyst (simulator).
-    suggestions = [f"vertex/{entry['model']}" for entry in
-                   json.loads((root / "examples" / "pricing_vertex.json").read_text())["entries"]
+    vertex_pricing = json.loads((root / "examples" / "pricing_vertex.json").read_text())
+    suggestions = [f"vertex/{entry['model']}" for entry in vertex_pricing["entries"]
                    ] if "vertex" in configured else []
+    # Known list prices fill the analyst form when one of these models is chosen.
+    known_prices = {f"vertex/{entry['model']}": {"version": vertex_pricing["version"],
+                                                 "input": entry["input_per_million_usd"],
+                                                 "output": entry["output_per_million_usd"]}
+                    for entry in vertex_pricing["entries"]}
+    known_prices[f"simulator/{SCRIPTED_ANALYST}"] = {"version": "simulator-demo", "input": 0, "output": 0}
     suggestions += [f"{name}/{providers.DEFAULT_MODELS[name]}" for name in configured
                     if name not in {"vertex", "simulator"}]
     suggestions.append(f"simulator/{SCRIPTED_ANALYST}")
     return templates.TemplateResponse(request, "connections.html", {
         "providers": [{"name": name, "configured": name in configured, "setting": PROVIDER_SETTINGS[name]}
                       for name in providers.NAMES],
-        "suggestions": suggestions, "analyst": _safe(db.get_analyst_settings, None),
+        "suggestions": suggestions, "known_prices": known_prices,
+        "analyst": _safe(db.get_analyst_settings, None),
     })
 
 
@@ -128,6 +135,7 @@ def observability_page(request: Request):
     return templates.TemplateResponse(request, "observability.html", {
         "traces": tracer.list_traces(limit=25), "metrics": tracer.get_metrics(),
         "providers": LLMClient.configured_providers(),
+        "otel_export": bool(os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")),
     })
 
 
@@ -176,7 +184,16 @@ def reports(request: Request):
         "artifacts": _safe(lambda: db.list_artifacts(limit=30), []),
         "reports": _safe(lambda: db.list_comparisons(limit=30), []),
         "pricing": _example_pricing(),
+        "policy": _example_policy(),
     })
+
+
+def _example_policy() -> dict:
+    """The policy the CLI examples and the PR gate use, so the UI gates the same way by default."""
+    try:
+        return json.loads((root / "examples" / "policy.json").read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 @router.get("/reports/{report_id}", response_class=HTMLResponse)

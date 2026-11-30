@@ -100,6 +100,18 @@ class SimulatorTests(unittest.TestCase):
         self.assertIn("alpha", body["choices"][0]["message"]["content"])
         self.assertEqual(body["usage"]["prompt_tokens"], simulator.sim_tokens("Answer briefly. alpha"))
 
+    def test_max_tokens_cuts_the_answer_off_like_a_provider(self):
+        spec = demo_spec("baseline")
+        spec = spec.model_copy(update={"limits": spec.limits.model_copy(update={"max_output_tokens": 3})})
+        case = runner.execute_spec(spec).cases[0]
+        tags = case.calls[0].tags
+        self.assertEqual(tags["finish_reason"], "length")
+        self.assertLessEqual(case.calls[0].output_tokens, 3)
+        self.assertTrue(tags["output"].startswith("[offline"))
+        full = runner.execute_spec(demo_spec("baseline")).cases[0].calls[0].tags
+        self.assertEqual(full["finish_reason"], "stop")
+        self.assertIn("alpha", full["output"])
+
     def test_scripted_analyst_calls_tools(self):
         with providers.open_client("simulator") as client:
             body = providers.post_chat(client, "simulator", {
