@@ -4,8 +4,11 @@ Run: DATABASE_URL=postgresql+psycopg://... python -m costguard.mcp_server  (stdi
 No tool starts model calls or jobs; comparisons are computed, not persisted.
 """
 
+import base64
+import binascii
 import functools
 import json
+from collections.abc import Callable
 
 from fastapi import HTTPException
 from mcp.server import MCPServer
@@ -33,6 +36,42 @@ def _needs_db(tool):
     return wrapper
 
 
+DEFAULT_PAGE_SIZE = 50
+MAX_PAGE_SIZE = 200
+
+
+def _encode_cursor(offset: int) -> str:
+    return base64.urlsafe_b64encode(f"o{offset}".encode()).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str | None) -> int:
+    if not cursor:
+        return 0
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        offset = int(raw[1:]) if raw.startswith("o") else -1
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        offset = -1
+    if offset < 0:
+        raise ValueError("invalid cursor: pass the next_cursor value from the previous page unchanged")
+    return offset
+
+
+def _page(fetch: Callable[..., list[dict]], limit: int, cursor: str | None) -> dict:
+    """One page of a db list function: {"items": [...], "next_cursor": str | None}.
+
+    `limit` is 1..MAX_PAGE_SIZE (larger values are capped). One extra row is requested to know
+    whether another page exists, so next_cursor is None exactly on the last page.
+    """
+    if limit < 1:
+        raise ValueError("limit must be at least 1")
+    limit = min(limit, MAX_PAGE_SIZE)
+    offset = _decode_cursor(cursor)
+    rows = fetch(limit=limit + 1, offset=offset)
+    more = len(rows) > limit
+    return {"items": rows[:limit], "next_cursor": _encode_cursor(offset + limit) if more else None}
+
+
 def _artifacts(baseline_id: str, candidate_id: str):
     left, right = db.get_artifact(baseline_id), db.get_artifact(candidate_id)
     missing = [name for name, value in (("baseline", left), ("candidate", right)) if value is None]
@@ -43,9 +82,13 @@ def _artifacts(baseline_id: str, candidate_id: str):
 
 @mcp.tool()
 @_needs_db
-def list_investigations() -> list[dict]:
-    """List model-led investigations without initiating model calls."""
-    return db.list_investigations()
+def list_investigations(limit: int = DEFAULT_PAGE_SIZE, cursor: str | None = None) -> dict:
+    """List model-led investigations without initiating model calls, newest first.
+
+    Returns {"items": [...], "next_cursor": ...}; pass next_cursor back as `cursor` for the
+    next page (null when there are no more). `limit` defaults to 50, max 200.
+    """
+    return _page(db.list_investigations, limit, cursor)
 
 
 @mcp.tool()
@@ -60,9 +103,13 @@ def get_investigation(investigation_id: str) -> dict:
 
 @mcp.tool()
 @_needs_db
-def list_runs() -> list[dict]:
-    """List saved workload execution artifacts."""
-    return db.list_artifacts()
+def list_runs(limit: int = DEFAULT_PAGE_SIZE, cursor: str | None = None) -> dict:
+    """List saved workload execution artifacts, newest first.
+
+    Returns {"items": [...], "next_cursor": ...}; pass next_cursor back as `cursor` for the
+    next page (null when there are no more). `limit` defaults to 50, max 200.
+    """
+    return _page(db.list_artifacts, limit, cursor)
 
 
 @mcp.tool()
@@ -77,9 +124,13 @@ def get_run(artifact_id: str) -> dict:
 
 @mcp.tool()
 @_needs_db
-def list_reports() -> list[dict]:
-    """List saved economic comparison reports."""
-    return db.list_comparisons()
+def list_reports(limit: int = DEFAULT_PAGE_SIZE, cursor: str | None = None) -> dict:
+    """List saved economic comparison reports, newest first.
+
+    Returns {"items": [...], "next_cursor": ...}; pass next_cursor back as `cursor` for the
+    next page (null when there are no more). `limit` defaults to 50, max 200.
+    """
+    return _page(db.list_comparisons, limit, cursor)
 
 
 @mcp.tool()
