@@ -53,7 +53,10 @@ class AuthOnTests(unittest.TestCase):
         page = self.client.get("/reports?x=1", headers={"accept": "text/html"}, follow_redirects=False)
         self.assertEqual(page.status_code, 303)
         self.assertEqual(page.headers["location"], "/login?next=/reports%3Fx%3D1")
-        bad = self.client.post("/login", data={"username": "admin", "password": "nope", "next": "/"})
+        login = self.client.get("/login").text
+        self.assertNotIn("Sign out", login)  # its submit button used to be the first one on the page
+        self.assertEqual(login.count("<form"), 1)
+        bad =self.client.post("/login", data={"username": "admin", "password": "nope", "next": "/"})
         self.assertEqual(bad.status_code, 401)
         good = self.client.post("/login", data={"username": "admin", "password": "s3cret-pass", "next": "/reports"},
                                 follow_redirects=False)
@@ -63,6 +66,7 @@ class AuthOnTests(unittest.TestCase):
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=lax", cookie)
         self.assertEqual(self.client.post("/compare", json=COMPARISON).status_code, 200)
+        self.assertIn("Sign out", self.client.get("/reports").text)
 
     def test_login_cannot_redirect_off_site(self):
         for target in ("https://evil.example", "//evil.example", "/\\evil.example"):
