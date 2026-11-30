@@ -6,8 +6,12 @@
 <p>Investigation cost: <strong id="cost">{{('$' ~ result.cost_usd) if result.get('cost_known') else 'not known yet'}}</strong> · price list {{analyst.pricing_version}}</p>
 {% if result.get('calls') and not result.get('cost_known') %}<p class="muted">Observed subtotal: ${{result.get('known_cost_usd','0')}}. In-flight or unobserved charges may be additional.</p>{% endif %}
 {% if item.error %}<p class="notice">{{item.error}}</p>{% endif %}
-{% if item.state in ['queued','running'] %}<p class="muted">The analyst is reading the evidence. This page updates by itself. Cancelling stops it after the current call.</p><button onclick="action('cancel')">Cancel investigation</button>{% endif %}
+{% if item.state in ['queued','running'] %}<p class="help">This page updates by itself. Cancelling stops it after the current call.</p><button class="secondary" onclick="action('cancel')">Cancel investigation</button>{% endif %}
 <p id="message" class="notice" hidden></p></div>
+<section class="card"><h2 style="margin-top:0">What the analyst did, step by step</h2>
+<p class="help">The analyst model works in turns: each turn it asks CostGuard for a piece of evidence (tools), reads it, and decides what to look at next, until it writes its findings.</p>
+<div id="now" class="now" hidden></div>
+<ol id="steps" style="padding-left:1.3rem"></ol></section>
 {% if result.get('conclusion') %}{% set conclusion=result.conclusion %}
 <section class="card"><h2>What the analyst found</h2><p>{{conclusion.summary}}</p>
 {% for finding in conclusion.findings %}<div class="finding"><p>{{finding.text}}</p><p class="muted">Evidence: {% for reference in finding.evidence %}<a href="/reports/{{item.report_id}}">{{reference}}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p></div>{% endfor %}
@@ -25,11 +29,26 @@
 {% endif %}
 <details><summary>Full run settings (JSON)</summary><pre>{{proposal.spec|tojson(indent=2)}}</pre></details></section>
 {% endif %}
-{% if result.get('events') %}<section class="card"><h2>Evidence the analyst looked at</h2>{% for event in result.events %}<details><summary>{{loop.index}}. {{event.tool}}</summary><pre>{{event.result|tojson(indent=2)}}</pre></details>{% endfor %}</section>{% endif %}
+{% if result.get('events') %}<section class="card"><h2>The evidence it received (raw)</h2>{% for event in result.events %}<details><summary>{{loop.index}}. {{event.tool}}</summary><pre>{{event.result|tojson(indent=2)}}</pre></details>{% endfor %}</section>{% endif %}
 <script>
 const investigationId={{item.id|tojson}};
+const ANALYST={{(analyst.provider ~ '/' ~ analyst.model)|tojson}}, MAX_CALLS={{analyst.max_calls|tojson}};
+const escHtml=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function describe(e){const r=e.result||{};if(r.error)return 'Asked for evidence that does not exist or in the wrong form; CostGuard refused and the analyst tried again';
+  switch(e.tool){case 'inspect_comparison':return 'Read the comparison: the verdict, cost and quality numbers, the biggest per-question cost changes and both runs\u2019 settings';
+    case 'inspect_case':{const id=(r.evidence_ref||'').replace('case:','');const b=r.baseline||{},c=r.candidate||{};return 'Looked at question <strong>'+escHtml(id)+'</strong> on both runs (baseline score '+(b.quality_score??'n/a')+', candidate score '+(c.quality_score??'n/a')+'; the answers, tokens and cost)';}
+    case 'propose_experiment':return 'Wrote a new prompt to try (shown below)';
+    case 'finish_investigation':return 'Wrote up its findings';default:return 'Used a tool that is not allowed';}}
+function renderSteps(result,state){const calls=result.calls||[],events=result.events||[];
+  document.getElementById('steps').innerHTML=events.map(e=>'<li>'+describe(e)+'</li>').join('')||'<li class="muted">No steps yet.</li>';
+  const now=document.getElementById('now');const last=calls[calls.length-1];
+  if(state==='queued'){now.hidden=false;now.innerHTML='<span class="spinner"></span> Waiting for the runner to pick this up…';}
+  else if(state==='running'&&last&&last.status==='in_flight'){now.hidden=false;now.innerHTML='<span class="spinner"></span> <strong>Now:</strong> waiting for <strong>'+escHtml(ANALYST)+'</strong> to decide its next step (model call '+calls.length+' of '+MAX_CALLS+')';}
+  else if(state==='running'){now.hidden=false;now.innerHTML='<span class="spinner"></span> <strong>Now:</strong> fetching the evidence the analyst asked for';}
+  else now.hidden=true;}
+renderSteps({{result|tojson}},{{item.state|tojson}});
 async function action(name){const message=document.getElementById('message');document.querySelectorAll('button').forEach(button=>button.disabled=true);try{const response=await fetch('/api/v1/investigations/'+investigationId+'/'+name,{method:'POST'});const data=await response.json();if(!response.ok)throw Error(data.detail);location.reload();}catch(error){message.hidden=false;message.textContent=error.message;document.querySelectorAll('button').forEach(button=>button.disabled=false);}}
-async function poll(){try{const response=await fetch('/api/v1/investigations/'+investigationId);if(!response.ok)throw Error('Unable to refresh investigation');const data=await response.json();document.getElementById('calls').textContent=(data.result.calls||[]).length;document.getElementById('cost').textContent=data.result.cost_known?'$'+data.result.cost_usd:'not known yet';if(data.state!=={{item.state|tojson}}){location.reload();return;}}catch(error){const message=document.getElementById('message');message.hidden=false;message.textContent=error.message;}setTimeout(poll,2000);}
+async function poll(){try{const response=await fetch('/api/v1/investigations/'+investigationId);if(!response.ok)throw Error('Unable to refresh investigation');const data=await response.json();renderSteps(data.result||{},data.state);document.getElementById('calls').textContent=(data.result.calls||[]).length;document.getElementById('cost').textContent=data.result.cost_known?'$'+data.result.cost_usd:'not known yet';if(data.state!=={{item.state|tojson}}){location.reload();return;}}catch(error){const message=document.getElementById('message');message.hidden=false;message.textContent=error.message;}setTimeout(poll,1500);}
 {% if item.state in ['queued','running'] %}setTimeout(poll,1000);{% endif %}
 {% if proposal_job and proposal_job.state in ['queued','running'] %}
 async function pollJob(){try{const response=await fetch('/api/v1/jobs/'+{{proposal_job.id|tojson}});if(response.ok){const data=await response.json();if(data.state!=={{proposal_job.state|tojson}}){location.reload();return;}}}catch(error){}setTimeout(pollJob,2000);}setTimeout(pollJob,1000);

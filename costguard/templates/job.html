@@ -1,12 +1,64 @@
 {% extends "base.html" %}{% block title %}{{job.name or 'Run'}} · CostGuard{% endblock %}
 {% block content %}<h1>{{job.name or 'Run'}}</h1>
-<p class="help">{% if job.model %}{{job.provider}}/{{job.model}} · {% endif %}suite {{job.suite_id or '?'}} · job {{job.id[:8]}}</p>
+<p class="help">job {{job.id[:8]}}{% if job.created_at %} · started <time datetime="{{job.created_at}}">{{job.created_at[:16]|replace('T', ' ')}} UTC</time>{% endif %}</p>
+
 <div class="card">
-  <p><span id="state" class="status {{job.state}}">{{job.state}}</span> · <span id="progress">{{job.progress}} / {{job.total}}</span> questions answered</p>
-  <div style="height: 10px; background: #e5ece8; border-radius: 5px; overflow: hidden;"><div id="bar" style="height: 100%; background: #176a50; width: {{ (job.progress / job.total * 100) if job.total else 0 }}%; transition: width .4s;"></div></div>
-  <p id="error" class="fail">{{job.error or ''}}</p>
-  <p id="result" class="row">{% if job.artifact_id %}<a class="button" href="/artifacts/{{job.artifact_id}}">See the answers</a> <a class="button secondary" href="/reports">Compare with another run</a>{% endif %}</p>
-  <button id="cancel" class="secondary" onclick="cancelJob()"{% if job.state not in ("queued", "running") %} hidden{% endif %}>Cancel the remaining questions</button>
-  <p class="help" id="queued-help"{% if job.state != "queued" %} hidden{% endif %}>Waiting for the runner to pick this up.</p>
+  <h2 style="margin-top:0">What this run does</h2>
+  <p>Sends <strong>{{job.total}} question{{'' if job.total == 1 else 's'}}</strong> from suite <strong>{{job.suite_id or '?'}}</strong>
+  to <strong>{{job.provider}}/{{job.model}}</strong>{% if job.provider == 'simulator' %} (the offline simulator: no real model is called, answers are placeholders){% endif %},
+  one at a time. Each answer is checked against the question's expected facts and costed{% if price %} at ${{price.input_per_million_usd}} input and ${{price.output_per_million_usd}} output per million tokens{% endif %}.</p>
+  {% set limits = spec.get('limits') or {} %}
+  <p class="help">At most {{limits.get('max_output_tokens', '?')}} output tokens per answer (longer answers are cut off) · {{limits.get('max_attempts', 1)}} attempt{{'' if limits.get('max_attempts', 1) == 1 else 's'}} per question · {{limits.get('timeout_seconds', '?')}} s timeout{% if limits.get('stop_after_usd') %} · stops after spending ${{limits.stop_after_usd}}{% endif %}</p>
+  {% if spec.get('system_prompt') %}<details><summary>Instructions sent with every question</summary><pre>{{spec.system_prompt}}</pre></details>{% endif %}
 </div>
-<script>async function poll(){const r=await fetch('/api/v1/jobs/{{job.id}}');const j=await r.json();const s=document.getElementById('state');s.textContent=j.state;s.className='status '+j.state;document.getElementById('progress').textContent=j.progress+' / '+j.total;document.getElementById('bar').style.width=(j.total?j.progress/j.total*100:0)+'%';document.getElementById('error').textContent=j.error||'';if(j.artifact_id)document.getElementById('result').innerHTML='<a class="button" href="/artifacts/'+j.artifact_id+'">See the answers</a> <a class="button secondary" href="/reports">Compare with another run</a>';const active=['queued','running'].includes(j.state);document.getElementById('cancel').hidden=!active;document.getElementById('queued-help').hidden=j.state!=='queued';if(active)setTimeout(poll,1500);}async function cancelJob(){await fetch('/api/v1/jobs/{{job.id}}/cancel',{method:'POST'});poll();}poll();</script>{% endblock %}
+
+<div class="card">
+  <div class="row" style="justify-content: space-between;">
+    <p style="margin:0"><span id="state" class="status {{job.state}}">{{job.state}}</span> · <span id="progress">{{job.progress}} / {{job.total}}</span> answered · spent <strong id="spent">$0</strong></p>
+    <button id="cancel" class="secondary" onclick="cancelJob()"{% if job.state not in ("queued", "running") %} hidden{% endif %}>Stop after this question</button>
+  </div>
+  <div class="bar" style="margin: .7rem 0;"><div id="bar" style="width: {{ (job.progress / job.total * 100) if job.total else 0 }}%;"></div></div>
+  <div id="now" class="now" hidden></div>
+  <p id="error" class="fail"></p>
+  <p id="result" class="row"></p>
+</div>
+
+<div class="card"><h2 style="margin-top:0" id="answers-title">Answers so far</h2>
+  <p class="help">Each question as it finishes: the model's answer, whether it contained the expected facts, and what it cost.</p>
+  <table class="cases"><thead><tr><th style="width:24%">Question</th><th>Answer</th><th style="width:9rem">Result</th><th style="width:9rem">Tokens · cost</th></tr></thead><tbody id="done"></tbody></table>
+  <p id="none-yet" class="muted">Nothing answered yet.</p>
+</div>
+
+<script>
+const JOB={{job.id|tojson}}, MODEL={{((job.provider or '') ~ '/' ~ (job.model or ''))|tojson}};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const money=v=>v==null?'unknown':'$'+Number(v).toLocaleString(undefined,{maximumSignificantDigits:4});
+let renderedDone=-1, startedAt=null, tick=null;
+function verdict(d){if(d.status!=='ok')return '<span class="status fail">'+(d.status==='cancelled'?'stopped':'call failed')+'</span>'+(d.error?'<br><span class="help">'+esc(d.error)+'</span>':'');
+  let t=d.correct===true?'<span class="status pass">correct</span>':d.correct===false?'<span class="status fail">wrong</span>':'<span class="muted">not scored</span>';
+  if(d.score!=null)t+=' <span class="help">score '+Number(d.score)+'</span>';
+  if(d.finish_reason==='length')t+='<br><span class="status fail">'+(d.answer?'cut off at the token limit':'no answer: the token limit ran out (reasoning models think before answering)')+'</span>';
+  if(d.attempts>1)t+='<br><span class="help">'+d.attempts+' attempts</span>';return t;}
+function row(d){return '<tr><td><strong>'+esc(d.case_id)+'</strong><br><span class="help">'+esc(d.prompt)+'</span></td><td style="white-space:pre-wrap">'+(d.answer?esc(d.answer):'<span class="muted">(no answer)</span>')+'</td><td>'+verdict(d)+'</td><td class="help">'+(d.input_tokens!=null?d.input_tokens+' in · '+d.output_tokens+' out':'usage missing')+'<br>'+money(d.cost_usd)+(d.latency_ms!=null?' · '+Math.round(d.latency_ms)+' ms':'')+'</td></tr>';}
+function showNow(j){const now=$('now');const c=j.live&&j.live.current;
+  if(j.state==='queued'){now.hidden=false;now.innerHTML='<span class="spinner"></span> Waiting for the runner to pick this run up…';return;}
+  if(j.state==='running'&&c){now.hidden=false;startedAt=c.started_at;
+    now.innerHTML='<span class="spinner"></span> <strong>Now:</strong> asking <strong>'+esc(MODEL)+'</strong> question '+c.index+' of '+j.total+' (<strong>'+esc(c.case_id)+'</strong>) <span class="help" id="elapsed"></span><br><span class="help">“'+esc(c.prompt)+'”</span>';
+    if(!tick)tick=setInterval(()=>{const e=$('elapsed');if(e&&startedAt)e.textContent='· waiting '+Math.max(0,Math.round(Date.now()/1000-startedAt))+' s';},1000);return;}
+  if(j.state==='running'){now.hidden=false;now.innerHTML='<span class="spinner"></span> Scoring the answer and saving it…';return;}
+  now.hidden=true;if(tick){clearInterval(tick);tick=null;}}
+function render(j){const s=$('state');s.textContent=j.state;s.className='status '+j.state;
+  $('progress').textContent=j.progress+' / '+j.total;$('bar').style.width=(j.total?j.progress/j.total*100:0)+'%';
+  const live=j.live||{done:[]};$('spent').textContent=money(live.spent_usd||0)+(live.spend_known===false?' + unknown':'');
+  if(live.done.length!==renderedDone){$('done').innerHTML=live.done.map(row).join('');renderedDone=live.done.length;}
+  $('none-yet').hidden=live.done.length>0;
+  showNow(j);
+  const correct=live.done.filter(d=>d.correct===true).length,scored=live.done.filter(d=>d.correct!==null&&d.correct!==undefined).length;
+  $('error').textContent=j.error?'Stopped: '+j.error:'';
+  if(j.artifact_id){$('result').innerHTML='<span>'+(j.state==='completed'?'Finished':'Stopped')+(scored?': <strong>'+correct+' of '+scored+'</strong> answered correctly.':'.')+'</span> <a class="button" href="/artifacts/'+j.artifact_id+'">See the saved run</a> <a class="button secondary" href="/reports">Compare it with another run</a>';}
+  const active=['queued','running'].includes(j.state);$('cancel').hidden=!active;$('answers-title').textContent=active?'Answers so far':'Answers';return active;}
+async function poll(){let active=true;try{const r=await fetch('/api/v1/jobs/'+JOB);if(r.ok)active=render(await r.json());}catch(e){}if(active)setTimeout(poll,1500);}
+async function cancelJob(){$('cancel').disabled=true;await fetch('/api/v1/jobs/'+JOB+'/cancel',{method:'POST'});poll();}
+render({{job|tojson}});{% if job.state in ("queued", "running") %}setTimeout(poll,1000);{% endif %}
+</script>{% endblock %}

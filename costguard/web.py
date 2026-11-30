@@ -115,16 +115,57 @@ def logout():
     return response
 
 
+def _work(artifacts: list, reports: list, investigations: list, active: dict) -> list:
+    """Per suite: the runs, the latest comparison and investigation, and the next step, newest first."""
+    suites: dict = {}
+    for job in active.get("jobs", []):
+        suites.setdefault(job.get("suite_id") or "?", {"runs": [], "jobs": []})["jobs"].append(job)
+    for run in artifacts:
+        suites.setdefault(run["suite_id"], {"runs": [], "jobs": []})["runs"].append(run)
+    items = []
+    for suite, item in suites.items():
+        report = next((r for r in reports if r.get("suite_id") == suite), None)
+        found = next((i for i in investigations if report and i["report_id"] == report["id"]), None)
+        runs = item["runs"]
+        if item["jobs"]:
+            job = item["jobs"][0]
+            step = ("running", f"Running {job.get('name') or 'a run'} on {job.get('provider')}/{job.get('model')}: "
+                               f"{job['progress']} of {job['total']} questions answered", f"/jobs/{job['id']}", "Watch it")
+        elif report is None and len(runs) < 2:
+            step = ("todo", "Only one run so far. Run the change you are considering (another model or prompt) "
+                            "on the same questions.", f"/experiments?suite={suite}", "Run the candidate")
+        elif report is None:
+            step = ("todo", f"Compare {runs[1]['name']} (baseline) with {runs[0]['name']} (candidate).", "/reports", "Compare")
+        elif found and found["state"] in ("queued", "running"):
+            step = ("running", "The analyst is investigating this comparison.", f"/investigations/{found['id']}", "Watch it")
+        elif report["status"] == "pass":
+            step = ("done", "The candidate stays within your limits: it is safe to switch on cost and quality.",
+                    f"/reports/{report['id']}", "See the comparison")
+        elif found and found["state"] == "completed":
+            step = ("todo", "The analyst has findings and may suggest a prompt to try.",
+                    f"/investigations/{found['id']}", "Read the findings")
+        else:
+            step = ("todo", "Ask the analyst why, and get a fix to try." if report["status"] == "fail" else
+                    "The evidence is incomplete (see why). Fix the run settings and run again, or ask the analyst.",
+                    f"/investigations?report_id={report['id']}", "Find out why")
+        latest = max([r["created_at"] for r in runs] + [j.get("created_at") or "" for j in item["jobs"]] + [""])
+        items.append({"suite": suite, "runs": runs[:3], "questions": runs[0]["cases"] if runs else None,
+                      "report": report, "investigation": found, "step": step, "latest": latest})
+    return sorted(items, key=lambda item: item["latest"], reverse=True)[:4]
+
+
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request):
     summary = _safe(lambda: db.get_dashboard_summary(limit=8), {})
+    work = _safe(lambda: _work(db.list_artifacts(limit=50), db.list_comparisons(limit=50),
+                               db.list_investigations(limit=50), db.list_active()), [])
     connected = [name for name in providers.configured() if name != "simulator"]
     return templates.TemplateResponse(request, "dashboard.html", {
         "connected": [catalog.PROVIDER_LABELS.get(name, name) for name in connected],
         "analyst": _safe(db.get_analyst_settings, None),
         "jobs": summary.get("jobs", []), "reports": summary.get("reports", []),
         "artifacts": summary.get("artifacts", []), "investigations": summary.get("investigations", []),
-        "demo_enabled": os.environ.get("COSTGUARD_DEMO") == "1",
+        "demo_enabled": os.environ.get("COSTGUARD_DEMO") == "1", "work": work,
     })
 
 
@@ -195,10 +236,13 @@ def experiments(request: Request, suite: str | None = None):
 
 @router.get("/jobs/{job_id}", response_class=HTMLResponse)
 def job_page(request: Request, job_id: str):
-    job = _safe(lambda: db.get_job(job_id), None)
+    job = _safe(lambda: db.get_job(job_id, live=True), None)
     if job is None:
         raise HTTPException(404, "job not found")
-    return templates.TemplateResponse(request, "job.html", {"job": job})
+    spec = _safe(lambda: db.get_job_spec(job_id), None) or {}
+    price = next((entry for entry in (spec.get("pricing") or {}).get("entries", [])
+                  if entry.get("provider") == spec.get("provider") and entry.get("model") == spec.get("model")), None)
+    return templates.TemplateResponse(request, "job.html", {"job": job, "spec": spec, "price": price})
 
 
 @router.get("/reports", response_class=HTMLResponse)

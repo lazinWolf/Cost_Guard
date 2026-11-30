@@ -210,9 +210,15 @@ def jobs():
     return db.list_jobs()
 
 
+@router.get("/activity")
+def activity():
+    """What CostGuard is working on right now: queued or running runs and investigations."""
+    return db.list_active()
+
+
 @router.get("/jobs/{job_id}")
 def job(job_id: str):
-    result = db.get_job(job_id)
+    result = db.get_job(job_id, live=True)
     if result is None:
         raise HTTPException(404, "job not found")
     return result

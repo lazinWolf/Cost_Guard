@@ -58,6 +58,11 @@ spec:
           envFrom:
             - configMapRef:
                 name: costguard-config
+            # Provider API keys (GROQ_API_KEY, OPENROUTER_API_KEY, GOOGLE_API_KEY, ...); optional, so
+            # a cluster without the Secret still runs with Vertex AI and the offline simulator.
+            - secretRef:
+                name: costguard-providers
+                optional: true
           env:
             - name: DATABASE_URL
               valueFrom:
@@ -121,6 +126,11 @@ spec:
           envFrom:
             - configMapRef:
                 name: costguard-config
+            # Provider API keys (GROQ_API_KEY, OPENROUTER_API_KEY, GOOGLE_API_KEY, ...); optional, so
+            # a cluster without the Secret still runs with Vertex AI and the offline simulator.
+            - secretRef:
+                name: costguard-providers
+                optional: true
           env:
             - name: DATABASE_URL
               valueFrom:

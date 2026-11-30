@@ -14,28 +14,28 @@
 {% if e.monthly_projection %}<div class="card"><h2>Projected monthly</h2><div class="metric">${{e.monthly_projection.cost_usd.candidate|money}}</div><p>Change ${{e.monthly_projection.cost_usd.delta|money}}</p></div>{% endif %}</div>{% endif %}
 {% set out = r.outcome_economics or (r.economic.outcome_economics if r.economic else none) %}
 {% if out %}
-<section class="card" style="border-left: 4px solid #176a50; background: linear-gradient(145deg, #ffffff, #f7faf8);">
+<section class="card" style="border-left: 4px solid var(--accent);">
   <h2>Economics of Successful Outcomes (Unit Economics)</h2>
   <p class="muted" style="margin-top: 0.2rem;">{{ out.summary }}</p>
   <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-top: 1rem;">
-    <div style="background: white; border: 1px solid #d8e2dc; border-radius: 8px; padding: 0.8rem;">
+    <div style="background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 0.8rem;">
       <span class="muted" style="font-size: 0.85rem; text-transform: uppercase;">Cost / Successful Task (ECSO)</span>
-      <div style="font-size: 1.4rem; font-weight: 700; color: #102e29; margin-top: 0.3rem;">{{ ('$' ~ (out.candidate.cost_per_successful_task_usd|money)) if out.candidate.cost_per_successful_task_usd is not none else 'Undefined (no successes)' }}</div>
+      <div style="font-size: 1.4rem; font-weight: 700; color: var(--text); margin-top: 0.3rem;">{{ ('$' ~ (out.candidate.cost_per_successful_task_usd|money)) if out.candidate.cost_per_successful_task_usd is not none else 'Undefined (no successes)' }}</div>
       <p class="muted" style="font-size: 0.85rem; margin: 0.2rem 0 0;">Before {{ ('$' ~ (out.baseline.cost_per_successful_task_usd|money)) if out.baseline.cost_per_successful_task_usd is not none else 'undefined' }} · Change {{ out.cost_per_successful_task.delta_percent|pct if out.cost_per_successful_task else 'n/a' }}</p>
     </div>
-    <div style="background: white; border: 1px solid #d8e2dc; border-radius: 8px; padding: 0.8rem;">
+    <div style="background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 0.8rem;">
       <span class="muted" style="font-size: 0.85rem; text-transform: uppercase;">Task Success Rate</span>
-      <div style="font-size: 1.4rem; font-weight: 700; color: #176a50; margin-top: 0.3rem;">{{ out.candidate.success_rate_percent }}%</div>
+      <div style="font-size: 1.4rem; font-weight: 700; color: var(--good); margin-top: 0.3rem;">{{ out.candidate.success_rate_percent }}%</div>
       <p class="muted" style="font-size: 0.85rem; margin: 0.2rem 0 0;">Before {{ out.baseline.success_rate_percent }}% ({{ out.candidate.successful_tasks }}/{{ out.candidate.total_tasks }} tasks passed)</p>
     </div>
-    <div style="background: white; border: 1px solid #d8e2dc; border-radius: 8px; padding: 0.8rem;">
+    <div style="background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 0.8rem;">
       <span class="muted" style="font-size: 0.85rem; text-transform: uppercase;">Wasted Spend (Failed Tasks)</span>
-      <div style="font-size: 1.4rem; font-weight: 700; color: {% if out.candidate.wasted_spend_usd > 0 %}#a64622{% else %}#176a50{% endif %}; margin-top: 0.3rem;">${{ out.candidate.wasted_spend_usd|money }}</div>
+      <div style="font-size: 1.4rem; font-weight: 700; color: {% if out.candidate.wasted_spend_usd > 0 %}var(--bad){% else %}var(--good){% endif %}; margin-top: 0.3rem;">${{ out.candidate.wasted_spend_usd|money }}</div>
       <p class="muted" style="font-size: 0.85rem; margin: 0.2rem 0 0;">{{ out.candidate.wasted_spend_percent }}% of total workload spend</p>
     </div>
-    <div style="background: white; border: 1px solid #d8e2dc; border-radius: 8px; padding: 0.8rem;">
+    <div style="background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 0.8rem;">
       <span class="muted" style="font-size: 0.85rem; text-transform: uppercase;">Economic Efficiency Score</span>
-      <div style="font-size: 1.4rem; font-weight: 700; color: #102e29; margin-top: 0.3rem;">{{ out.candidate.efficiency_score }}</div>
+      <div style="font-size: 1.4rem; font-weight: 700; color: var(--text); margin-top: 0.3rem;">{{ out.candidate.efficiency_score }}</div>
       <p class="muted" style="font-size: 0.85rem; margin: 0.2rem 0 0;">Successful outcomes per $100 budget</p>
     </div>
   </div>

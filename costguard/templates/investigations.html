@@ -6,6 +6,7 @@
 <form class="card" id="investigation-form">
   <label for="report">Comparison</label>
   <select id="report" required>{% for report in reports %}<option value="{{report.id}}" {% if report.id == selected_report %}selected{% endif %}>{{report.baseline_name or report.baseline_id[:8]}} → {{report.candidate_name or report.candidate_id[:8]}} · {{report.status}} · {{report.created_at[:16]|replace('T', ' ')}}</option>{% endfor %}</select>
+  <div id="report-summary" class="now" style="margin-top:.6rem"></div>
   <label for="question">What do you want to know?</label>
   <textarea class="question" id="question" required minlength="4" maxlength="2000">Explain the cost change, inspect the cases contributing most, and propose a prompt experiment that could reduce cost while preserving quality.</textarea>
   <p>Analyst: <strong>{{analyst.provider}}/{{analyst.model}}</strong> (<a href="/connections">change</a>) · at most {{analyst.max_calls}} model calls · stops after ${{analyst.stop_after_usd}}.</p>
@@ -19,6 +20,13 @@
 <section class="card"><h2>Past investigations</h2>
 {% if investigations %}<table><tr><th>Question</th><th>Status</th></tr>{% for item in investigations %}<tr><td><a href="/investigations/{{item.id}}">{{item.question}}</a></td><td class="status {{item.state}}">{{item.state}}</td></tr>{% endfor %}</table>{% else %}<p>No investigations yet.</p>{% endif %}</section>
 <script>
+const REPORTS={{ reports|tojson }};
+function showReport(){const r=REPORTS.find(x=>x.id===document.getElementById('report').value);const box=document.getElementById('report-summary');if(!r){box.hidden=true;return;}box.hidden=false;
+  const e=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));const pct=v=>v==null?'n/a':(Number(v)>0?'+':'')+Number(v).toFixed(1)+'%';
+  box.innerHTML='The analyst will look at <strong>'+e(r.baseline_name)+'</strong> <span class="help">('+e(r.baseline_model||'')+')</span> → <strong>'+e(r.candidate_name)+'</strong> <span class="help">('+e(r.candidate_model||'')+')</span>'+(r.suite_id?' on suite <code>'+e(r.suite_id)+'</code>':'')
+    +'. Verdict: <span class="status '+e(r.status)+'">'+e(r.status)+'</span>'+(r.ecso?' · cost per correct answer '+pct(r.ecso.delta_percent):'')+(r.success?' · correct '+Math.round(r.success.baseline)+'% → '+Math.round(r.success.candidate)+'%':'')
+    +(r.why&&r.why.length?'<ul style="margin:.4rem 0 0">'+r.why.map(w=>'<li class="help">'+e(w)+'</li>').join('')+'</ul>':'')+' <a href="/reports/'+r.id+'">Open the comparison</a>';}
+document.getElementById('report')?.addEventListener('change',showReport);if(document.getElementById('report'))showReport();
 document.getElementById('investigation-form')?.addEventListener('submit', async event => {
   event.preventDefault(); const button=document.getElementById('start'); button.disabled=true;
   try { const response=await fetch('/api/v1/investigations', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({report_id:document.getElementById('report').value,question:document.getElementById('question').value})});

@@ -136,6 +136,8 @@ class JobRow(Base):
     artifact_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("artifacts.id"), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # What the runner is doing right now and the questions already answered (shown on the job page).
+    live: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
 
 
@@ -304,6 +306,18 @@ def get_comparison(report_id: str) -> dict | None:
         return {"id": row.id, "request": row.request_payload, "report": row.report} if row else None
 
 
+def _verdict_summary(report: dict) -> dict:
+    """The verdict in a sentence's worth of facts: why, and the two headline numbers."""
+    policy = report.get("policy") or {}
+    why = [*(policy.get("violations") or []), *(policy.get("unknowns") or []), *(report.get("reasons") or [])]
+    outcome = ((report.get("economic") or {}).get("outcome_economics")) or {}
+
+    def pick(metric: dict | None) -> dict | None:
+        return {k: metric.get(k) for k in ("baseline", "candidate", "delta_percent")} if metric else None
+    return {"why": list(dict.fromkeys(why))[:3], "ecso": pick(outcome.get("cost_per_successful_task")),
+            "success": pick(outcome.get("success_rate"))}
+
+
 def list_comparisons(limit: int = 50, offset: int = 0) -> list[dict]:
     cache_key = f"comparisons_{limit}" if not offset else f"comparisons_{limit}_{offset}"
     cached = get_cached(cache_key)
@@ -320,10 +334,19 @@ def list_comparisons(limit: int = 50, offset: int = 0) -> list[dict]:
         )
         rows = session.scalars(stmt).all()
         ids = {r.baseline_id for r in rows} | {r.candidate_id for r in rows}
-        names = dict(session.execute(select(ArtifactRow.id, ArtifactRow.name).where(ArtifactRow.id.in_(ids))).all()) if ids else {}
-        res = [{"id": r.id, "baseline_id": r.baseline_id, "candidate_id": r.candidate_id,
-                "baseline_name": names.get(r.baseline_id), "candidate_name": names.get(r.candidate_id),
-                "status": (r.report or {}).get("status"), "created_at": r.created_at.isoformat()} for r in rows]
+        config = ArtifactRow.payload["configuration"]
+        runs = {id_: {"name": name, "suite_id": suite, "model": f"{provider}/{model}" if model else None}
+                for id_, name, suite, provider, model in session.execute(
+                    select(ArtifactRow.id, ArtifactRow.name, ArtifactRow.suite_id, config["provider"].astext,
+                           config["model"].astext).where(ArtifactRow.id.in_(ids))).all()} if ids else {}
+        res = []
+        for r in rows:
+            base, cand = runs.get(r.baseline_id, {}), runs.get(r.candidate_id, {})
+            res.append({"id": r.id, "baseline_id": r.baseline_id, "candidate_id": r.candidate_id,
+                        "baseline_name": base.get("name"), "candidate_name": cand.get("name"),
+                        "baseline_model": base.get("model"), "candidate_model": cand.get("model"),
+                        "suite_id": base.get("suite_id"), "status": (r.report or {}).get("status"),
+                        "created_at": r.created_at.isoformat(), **_verdict_summary(r.report or {})})
         set_cached(cache_key, res)
         return res
 
@@ -336,10 +359,38 @@ def create_job(spec: ExperimentSpec) -> str:
     return job_id
 
 
-def get_job(job_id: str) -> dict | None:
+def get_job(job_id: str, live: bool = False) -> dict | None:
     with session_scope() as session:
         row = session.get(JobRow, job_id)
-        return _job_view(row) if row else None
+        if row is None:
+            return None
+        view = _job_view(row)
+        if live:
+            view["live"] = row.live
+        return view
+
+
+def get_job_spec(job_id: str) -> dict | None:
+    with session_scope() as session:
+        row = session.get(JobRow, job_id)
+        return row.spec if row else None
+
+
+def list_active() -> dict:
+    """Runs and investigations that are queued or running, for the activity bar."""
+    with session_scope() as session:
+        jobs = session.scalars(select(JobRow).options(load_only(
+            JobRow.id, JobRow.state, JobRow.spec, JobRow.progress, JobRow.total, JobRow.artifact_id,
+            JobRow.error, JobRow.created_at)).where(JobRow.state.in_(("queued", "running")))
+            .order_by(JobRow.created_at)).all()
+        investigations = session.scalars(select(InvestigationRow).where(
+            InvestigationRow.state.in_(("queued", "running"))).order_by(InvestigationRow.created_at)).all()
+        return {"jobs": [_job_view(row) for row in jobs],
+                "investigations": [{"id": row.id, "state": row.state,
+                                    "question": (row.request or {}).get("question", "")[:120],
+                                    "calls": len((row.result or {}).get("calls") or []),
+                                    "max_calls": ((row.request or {}).get("analyst") or {}).get("max_calls")}
+                                   for row in investigations]}
 
 
 def _job_view(row: JobRow) -> dict:
@@ -391,13 +442,15 @@ def claim_job() -> tuple[str, ExperimentSpec] | None:
 
 
 def update_job(job_id: str, *, progress: int | None = None, state: str | None = None,
-               artifact_id: str | None = None, error: str | None = None) -> None:
+               artifact_id: str | None = None, error: str | None = None, live: dict | None = None) -> None:
     with session_scope() as session:
         row = session.get(JobRow, job_id, with_for_update=True)
         if row is None:
             raise ValueError("job not found")
         if progress is not None:
             row.progress = progress
+        if live is not None:
+            row.live = json.loads(json.dumps(live, default=str))
         # Only a running job changes state: cancelled, interrupted and finished jobs stay as they
         # are, so a runner that lost its lease or missed a cancellation cannot overwrite them.
         transition_allowed = row.state == "running"
