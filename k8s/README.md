@@ -66,7 +66,7 @@ One-time setup, for reference (what the current deployment uses):
 The GKE overlay has no model gateway and demo mode off: comparisons, gates, artifacts, the UI,
 API, CLI and traces work. Models are reached on **Vertex AI without API keys**: experiments and
 the investigator with provider `vertex` (for example `vertex/gemini-3.5-flash-lite` in Connections,
-or `examples/experiment_vertex.json`) call Vertex directly from the runner. Other providers would
+`examples/experiment_vertex.json` as a smoke test, or the 16-case `examples/support_suite/`) call Vertex directly from the runner. Other providers would
 need `GATEWAY_URL` pointed at a configured gateway.
 
 **Vertex AI setup (once per project).** The overlay creates Kubernetes service account `costguard`

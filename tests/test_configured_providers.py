@@ -24,6 +24,7 @@ class ConfiguredProviderTests(unittest.TestCase):
             self.assertEqual(LLMClient.configured_providers(), ["simulator", "vertex"])
             spec = json.loads(web._example_spec())
             self.assertEqual(spec["provider"], "vertex")
+            self.assertEqual(spec["suite_id"], "support-bot")
             self.assertIn("vertex", json.loads(web._example_pricing())["entries"][0]["provider"])
 
     def test_keys_and_gateway_are_listed_when_set(self):

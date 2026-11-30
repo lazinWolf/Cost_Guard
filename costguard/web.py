@@ -39,9 +39,10 @@ def _safe(load, default):
 
 
 def _example_spec() -> str:
-    # Prefill forms with a model this deployment can run: Vertex when configured (GKE), otherwise
-    # the mock-provider example used by the local demo stack.
-    name = "experiment_vertex.json" if "vertex" in LLMClient.configured_providers() else "experiment_baseline.json"
+    # Prefill forms with a suite this deployment can run: the support-bot suite on Vertex when
+    # configured (GKE), otherwise the mock-provider example used by the local demo stack.
+    name = ("support_suite/baseline.json" if "vertex" in LLMClient.configured_providers()
+            else "experiment_baseline.json")
     return (root / "examples" / name).read_text()
 
 

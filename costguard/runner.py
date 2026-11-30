@@ -12,19 +12,23 @@ import httpx
 
 from . import db
 from .economics import case_cost
-from .execution import Call, CaseExecution, ExecutionArtifact, ExperimentSpec, Step
+from .execution import Call, CaseExecution, CaseInput, ExecutionArtifact, ExperimentSpec, Step
 from .gateway import chat_target, gateway_headers, open_client, usage_source, usage_tokens
 from .investigation_worker import execute_investigation
 
 
-def _quality(answer: str, expected: str | None) -> tuple[Decimal | None, str | None]:
-    if expected is None:
+def _quality(answer: str, case: CaseInput) -> tuple[Decimal | None, str | None]:
+    if case.expected_facts is not None:
+        text = answer.casefold()
+        hits = sum(1 for spellings in case.expected_facts if any(s.casefold() in text for s in spellings))
+        return (Decimal(hits) / Decimal(len(case.expected_facts))).quantize(Decimal("0.0001")), "facts:v1"
+    if case.expected_text is None:
         return None, None
-    passed = answer.strip().casefold() == expected.strip().casefold()
+    passed = answer.strip().casefold() == case.expected_text.strip().casefold()
     return Decimal("1") if passed else Decimal("0"), "exact:v1"
 
 
-def run_case(spec: ExperimentSpec, case, client: httpx.Client,
+def run_case(spec: ExperimentSpec, case: CaseInput, client: httpx.Client,
              should_continue=lambda: True) -> CaseExecution:
     started = time.monotonic()
     calls: list[Call] = []
@@ -89,7 +93,7 @@ def run_case(spec: ExperimentSpec, case, client: httpx.Client,
                     break
             steps[-1].latency_ms = sum((call.latency_ms for call in calls), Decimal("0"))
             steps[-1].status = "ok" if error is None else "error"
-    quality, evaluator = _quality(answer, case.expected_text) if error is None else (None, None)
+    quality, evaluator = _quality(answer, case) if error is None else (None, None)
     status: Literal["ok", "error", "cancelled"] = (
         "cancelled" if error == "cancelled" else "error" if error else "ok")
     return CaseExecution(
@@ -98,6 +102,36 @@ def run_case(spec: ExperimentSpec, case, client: httpx.Client,
         calls=calls, steps=steps, quality_score=quality, evaluator=evaluator,
         error=error,
     )
+
+
+def _artifact(spec: ExperimentSpec, cases: list[CaseExecution]) -> ExecutionArtifact:
+    return ExecutionArtifact(
+        artifact_id=uuid4(), suite_id=spec.suite_id, name=spec.name,
+        configuration={"kind": spec.kind, "provider": spec.provider,
+                       "model": spec.model, "system_prompt": spec.system_prompt,
+                       "limits": spec.limits.model_dump_json()},
+        pricing=spec.pricing, cases=cases,
+    )
+
+
+def execute_spec(spec: ExperimentSpec) -> ExecutionArtifact:
+    """Run every case of `spec` here, without the database or queue (the `execute` CLI).
+
+    Same calls, scoring and spend threshold as a queued job; the artifact is returned, not saved.
+    """
+    cases: list[CaseExecution] = []
+    spent = Decimal("0")
+    with open_client(spec.provider) as client:
+        for input_case in spec.cases:
+            if spec.limits.stop_after_usd is not None and spent >= spec.limits.stop_after_usd:
+                break
+            case = run_case(spec, input_case, client)
+            cases.append(case)
+            amount = case_cost(case, spec.pricing)
+            if amount is None and spec.limits.stop_after_usd is not None:
+                break
+            spent += amount or Decimal("0")
+    return _artifact(spec, cases)
 
 
 def execute_job(job_id: str, spec: ExperimentSpec, gateway_url: str | None = None) -> str:
@@ -149,14 +183,7 @@ def execute_job(job_id: str, spec: ExperimentSpec, gateway_url: str | None = Non
         if job and job["state"] == "running":
             db.update_job(job_id, state="failed", error="no cases completed")
         return job_id
-    artifact = ExecutionArtifact(
-        artifact_id=uuid4(), suite_id=spec.suite_id, name=spec.name,
-        configuration={"kind": spec.kind, "provider": spec.provider,
-                       "model": spec.model, "system_prompt": spec.system_prompt,
-                       "limits": spec.limits.model_dump_json()},
-        pricing=spec.pricing, cases=cases,
-    )
-    artifact_id, _ = db.import_artifact(artifact)
+    artifact_id, _ = db.import_artifact(_artifact(spec, cases))
     job = db.get_job(job_id)
     if job and job["state"] == "running":
         db.update_job(job_id, state="completed" if len(cases) == len(spec.cases) else "interrupted",

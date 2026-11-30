@@ -133,7 +133,8 @@ class EvidenceTools:
             case_input = next((case for case in self.source.cases if case.case_id == case_id), None)
             if case_input:
                 result["candidate_input"] = {"prompt": case_input.prompt[:1500],
-                    "expected_text": case_input.expected_text[:500] if case_input.expected_text else None}
+                    "expected_text": case_input.expected_text[:500] if case_input.expected_text else None,
+                    "expected_facts": case_input.expected_facts[:20] if case_input.expected_facts else None}
         self.references.add(result["evidence_ref"])
         return result
 
