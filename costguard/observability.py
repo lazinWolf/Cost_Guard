@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, TypeGuard
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, TypeGuard
 from uuid import uuid4
 
 # Context variables for automatic span hierarchy propagation
@@ -65,7 +65,13 @@ class Span:
     def set_attribute(self, key: str, value: Any):
         self.attributes[key] = value
 
-    def to_dict(self) -> Dict[str, Any]:
+    def offset_ms(self, trace_start: Optional[float]) -> Optional[float]:
+        """Milliseconds from the trace start to this span's start (never negative), or None if unknown."""
+        if trace_start is None:
+            return None
+        return round(max(self.start_time - trace_start, 0.0) * 1000.0, 2)
+
+    def to_dict(self, trace_start: Optional[float] = None) -> Dict[str, Any]:
         return {
             "span_id": self.span_id,
             "trace_id": self.trace_id,
@@ -74,6 +80,7 @@ class Span:
             "kind": self.kind,
             "start_time": self.start_time,
             "end_time": self.end_time,
+            "offset_ms": self.offset_ms(trace_start),
             "latency_ms": self.latency_ms,
             "status": self.status,
             "attributes": self.attributes,
@@ -119,7 +126,7 @@ class Trace:
             "total_completion_tokens": total_completion_tokens,
             "total_tokens": total_prompt_tokens + total_completion_tokens,
             "total_cost_usd": round(total_cost_usd, 6),
-            "spans": [s.to_dict() for s in self.spans],
+            "spans": [s.to_dict(self.start_time) for s in self.spans],
             "metadata": self.metadata,
         }
 
@@ -573,18 +580,94 @@ class ObservabilityTracer:
 tracer = ObservabilityTracer()
 
 
-def extract_w3c_trace_context(headers: Dict[str, str]) -> tuple[Optional[str], Optional[str]]:
-    """Extract trace_id and parent_span_id from standard W3C 'traceparent' header.
-    Format: 00-{trace_id}-{parent_id}-{flags}
+class W3CTraceContext(NamedTuple):
+    """A parsed incoming W3C trace context (traceparent plus optional tracestate)."""
+    trace_id: str
+    parent_span_id: str
+    sampled: bool
+    tracestate: Optional[str] = None
+
+
+TRACESTATE_MAX_CHARS = 512
+TRACESTATE_MAX_MEMBERS = 32
+_TRACEPARENT_V00_LENGTH = 55
+
+
+def _header(headers: Mapping[str, str], name: str) -> Optional[str]:
+    for key, value in headers.items():
+        if key.lower() == name:
+            return value
+    return None
+
+
+def _parse_traceparent(value: str) -> Optional[tuple[str, str, bool]]:
+    """Parse a traceparent value as (trace_id, parent_span_id, sampled), or None when invalid.
+
+    Version 00 is strict: exactly `00-<32 hex>-<16 hex>-<2 hex>` (55 chars), lowercase hex,
+    non-zero ids. Version ff is forbidden. Unknown future versions are parsed leniently as the
+    spec requires: the first four fields must still be well-formed, but extra data after a
+    further '-' is ignored.
     """
-    traceparent = (headers.get("traceparent") or headers.get("Traceparent") or "").strip().lower()
-    parts = traceparent.split("-")
-    if (len(parts) == 4 and parts[0] == "00" and len(parts[3]) == 2 and set(parts[3]) <= _HEX
-            and _valid_hex_id(parts[1], 32) and _valid_hex_id(parts[2], 16)):
-        return parts[1], parts[2]
-    return None, None
+    value = value.strip()
+    if len(value) < _TRACEPARENT_V00_LENGTH or value[2] != "-":
+        return None
+    version = value[:2]
+    if not set(version) <= _HEX or version == "ff":
+        return None
+    if version == "00":
+        if len(value) != _TRACEPARENT_V00_LENGTH:
+            return None
+    elif len(value) > _TRACEPARENT_V00_LENGTH and value[_TRACEPARENT_V00_LENGTH] != "-":
+        return None
+    trace_id, parent_id, flags = value[3:35], value[36:52], value[53:55]
+    if value[35] != "-" or value[52] != "-":
+        return None
+    if not (_valid_hex_id(trace_id, 32) and _valid_hex_id(parent_id, 16) and set(flags) <= _HEX):
+        return None
+    return trace_id, parent_id, bool(int(flags, 16) & 0x01)
 
 
-def inject_w3c_trace_context(trace_id: str, span_id: str) -> Dict[str, str]:
-    """Generate standard W3C 'traceparent' header for distributed context propagation."""
-    return {"traceparent": f"00-{_hex_id(trace_id, 32)}-{_hex_id(span_id, 16)}-01"}
+def _valid_tracestate(value: Optional[str]) -> Optional[str]:
+    """Return `value` unchanged if it is within the W3C size limits, else None (drop it)."""
+    if not value or not value.strip():
+        return None
+    if len(value) > TRACESTATE_MAX_CHARS:
+        return None
+    if len([member for member in value.split(",") if member.strip()]) > TRACESTATE_MAX_MEMBERS:
+        return None
+    return value
+
+
+def parse_w3c_trace_context(headers: Mapping[str, str]) -> Optional[W3CTraceContext]:
+    """Parse the incoming W3C `traceparent` / `tracestate` headers (names are case-insensitive).
+
+    Returns None when there is no valid traceparent; tracestate is ignored in that case. An
+    oversized tracestate (over 512 chars or 32 list members) is dropped rather than truncated.
+    """
+    parsed = _parse_traceparent(_header(headers, "traceparent") or "")
+    if parsed is None:
+        return None
+    trace_id, parent_id, sampled = parsed
+    return W3CTraceContext(trace_id, parent_id, sampled, _valid_tracestate(_header(headers, "tracestate")))
+
+
+def extract_w3c_trace_context(headers: Mapping[str, str]) -> tuple[Optional[str], Optional[str]]:
+    """Extract (trace_id, parent_span_id) from the W3C 'traceparent' header; see parse_w3c_trace_context."""
+    context = parse_w3c_trace_context(headers)
+    return (context.trace_id, context.parent_span_id) if context else (None, None)
+
+
+def inject_w3c_trace_context(trace_id: str, span_id: str, *, sampled: bool = True,
+                             tracestate: Optional[str] = None) -> Dict[str, str]:
+    """Generate the W3C 'traceparent' (and, when given, 'tracestate') headers for propagation.
+
+    `sampled` sets the trace-flags sampled bit. The in-process tracer records every trace
+    regardless; the flag only tells downstream services what the caller decided (a trace
+    started here, with no incoming context, is advertised as sampled). `tracestate` is passed
+    through unchanged, or dropped if it exceeds the W3C limits.
+    """
+    headers = {"traceparent": f"00-{_hex_id(trace_id, 32)}-{_hex_id(span_id, 16)}-{'01' if sampled else '00'}"}
+    state = _valid_tracestate(tracestate)
+    if state:
+        headers["tracestate"] = state
+    return headers
