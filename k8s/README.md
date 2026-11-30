@@ -64,7 +64,25 @@ One-time setup, for reference (what the current deployment uses):
   `GKE_ZONE`, `WIF_PROVIDER` and `WIF_SERVICE_ACCOUNT` from repository variables. No keys are stored.
 
 The GKE overlay has no model gateway and demo mode off: comparisons, gates, artifacts, the UI,
-API, CLI and traces work; runner experiments need `GATEWAY_URL` pointed at a configured gateway.
+API, CLI and traces work. Models are reached on **Vertex AI without API keys**: experiments and
+the investigator with provider `vertex` (for example `vertex/gemini-3.5-flash-lite` in Connections,
+or `examples/experiment_vertex.json`) call Vertex directly from the runner. Other providers would
+need `GATEWAY_URL` pointed at a configured gateway.
+
+**Vertex AI setup (once per project).** The overlay creates Kubernetes service account `costguard`
+(API and runner Deployments use it) annotated for Google service account
+`costguard-app@PROJECT.iam.gserviceaccount.com`, and sets `VERTEX_PROJECT` / `VERTEX_LOCATION=global`
+in the ConfigMap. `scripts/gke-deploy.sh` fills in `PROJECT` from `GCP_PROJECT`, else from the
+`IMAGE` path, so the project id is not committed. What must exist outside the repository:
+- the Vertex AI API enabled (`gcloud services enable aiplatform.googleapis.com`);
+- the Google service account with `roles/aiplatform.user` on the project;
+- Workload Identity on the cluster, and the binding
+  `roles/iam.workloadIdentityUser` for `serviceAccount:PROJECT.svc.id.goog[costguard/costguard]`.
+
+Prices are per call: put the model in the experiment's `pricing` (see `examples/pricing_vertex.json`,
+Standard `global` list prices with their source). Regional locations list about 10% more, and some
+models (`gemini-3.8-flash`) are served only in `global`. Thinking models bill reasoning as output:
+give them room in `max_output_tokens`, or the answer is cut off while "thinking".
 Jaeger is not exposed: `kubectl -n costguard port-forward svc/jaeger 16686:16686`.
 
 ## What runs where
@@ -75,7 +93,7 @@ Jaeger is not exposed: `kubectl -n costguard port-forward svc/jaeger 16686:16686
 | Runner (`costguard-runner`) | Polls the Postgres job queue; jobs are leased, never replayed after a lost lease. Logs `job_started` / `job_finished`. |
 | Postgres | Single replica on a 5Gi PVC (`Recreate` strategy). |
 | Tracing | The app pushes OTLP/HTTP to `otel-collector:4318` (batched, one exporter thread); the Collector forwards to Jaeger over OTLP/gRPC. Pipeline: `base/otel-collector-config.yaml` (also used by Docker Compose). Jaeger keeps traces in memory. |
-| Model gateway | `GATEWAY_URL` (default `http://bifrost:8080`). Only the kind overlay deploys Bifrost, with the mock provider. |
+| Model gateway | `GATEWAY_URL` (default `http://bifrost:8080`). Only the kind overlay deploys Bifrost, with the mock provider. Provider `vertex` bypasses it (GKE: Workload Identity). |
 
 Secrets in `base/secret.yaml` are placeholders (`change-me`). Replace them for anything but a
 throwaway cluster.
