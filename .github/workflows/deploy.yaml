@@ -1,0 +1,67 @@
+name: Kubernetes deploy test
+
+# Validates the manifests against the Kubernetes schemas, then deploys CostGuard to a throwaway
+# kind cluster (k8s/overlays/kind: app, runner, Postgres, Bifrost + mock provider, OpenTelemetry
+# Collector, Jaeger) and smoke-tests it: readiness, a demo comparison executed by the in-cluster
+# runner, the gate verdict, and the app's traces arriving in Jaeger through the Collector.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  KIND_VERSION: v0.27.0
+  KIND_SHA256: a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b
+  KUBECONFORM_IMAGE: ghcr.io/yannh/kubeconform:v0.6.7
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Render kustomizations
+        run: |
+          mkdir -p rendered
+          kubectl kustomize k8s/base > rendered/base.yaml
+          kubectl kustomize k8s/overlays/kind > rendered/kind.yaml
+
+      - name: Validate Kubernetes manifests
+        run: |
+          docker run --rm -v "$PWD/rendered:/w:ro" "$KUBECONFORM_IMAGE" -strict -summary /w
+
+      - name: Validate OpenShift manifests
+        # Route, ImageStream and BuildConfig have no upstream Kubernetes schema.
+        run: |
+          docker run --rm -v "$PWD/openshift:/w:ro" "$KUBECONFORM_IMAGE" \
+            -strict -summary -ignore-missing-schemas /w
+
+  kind:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kind
+        run: |
+          curl -sSfLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  kind" | sha256sum -c
+          sudo install -m 0755 kind /usr/local/bin/kind
+
+      - name: Deploy to kind and smoke-test
+        run: scripts/kind-up.sh
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl -n costguard get pods -o wide || true
+          kubectl -n costguard get events --sort-by=.lastTimestamp | tail -40 || true
+          for d in costguard-api costguard-runner otel-collector jaeger bifrost; do
+            echo "::group::logs $d"; kubectl -n costguard logs "deployment/$d" --all-containers --tail=100 || true; echo "::endgroup::"
+          done

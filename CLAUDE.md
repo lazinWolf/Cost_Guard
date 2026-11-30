@@ -37,7 +37,7 @@ python simulate_pr_bot.py                          # the PR gate, locally
 
 Local dev (no full stack): a `.venv` exists; run Postgres alone with `docker compose up -d --wait postgres` and use `DATABASE_URL=postgresql+psycopg://costguard:costguard-local@127.0.0.1:55432/costguard` (host port 55432; the code's default URL points at 5432 with a different password). On Python 3.14 the pinned `psycopg-binary==3.2.9` has no wheel, so it was installed locally as `psycopg[binary]==3.2.13`; Docker/CI use Python 3.12 where the pin works.
 
-`tests/e2e.py` is not picked up by `unittest discover` (no `test_` prefix) and expects the Compose stack at `COSTGUARD_URL` (default `http://app:8000`). No linter/formatter is configured.
+`tests/e2e.py` is not picked up by `unittest discover` (no `test_` prefix) and expects the Compose stack at `COSTGUARD_URL` (default `http://app:8000`). Lint and types: `ruff check .` and `mypy` (both clean; `pip install -r requirements-dev.txt`). Kubernetes: `scripts/kind-up.sh` (needs kind + kubectl); manifests are `k8s/base` + `k8s/overlays/kind`.
 
 ## Architecture
 
@@ -59,7 +59,7 @@ Local dev (no full stack): a `.venv` exists; run Postgres alone with `docker com
 
 - `demo_rag.py`, `demo_eval.py`, `simulate_pr_bot.py`: standalone demo scripts (all figures computed at run time).
 - `examples/`: sample comparison request and experiment specs (`validate.sh` asserts `examples/comparison.json` yields policy `fail`).
-- CI: `.github/workflows/ci.yaml` (Compose build → unit tests → e2e → validate.sh); `pr-gate.yml` measures `costguard.workload.json` at the base commit and PR head and gates them with `examples/policy.json`/`pricing.json` from the base; `manifests.yaml` schema-validates `k8s/` and `openshift/` (nothing is deployed; manifests are untested on a cluster).
-- `rag_qa.py`'s indexed corpus includes README.md and VISION.md, so editing them changes the measured workload the PR gate compares.
+- CI: `.github/workflows/ci.yaml` (Compose build → unit tests → e2e → validate.sh); `pr-gate.yml` measures `costguard.workload.json` at the base commit and PR head and gates them with `examples/policy.json`/`pricing.json` from the base; `deploy.yaml` validates the rendered manifests with kubeconform and deploys `k8s/overlays/kind` to a kind cluster via `scripts/kind-up.sh` (smoke test: readiness, demo comparison, gate verdict, traces in Jaeger); `ci.yaml` also runs ruff and mypy (config in `pyproject.toml`, tools in `requirements-dev.txt`).
+- The RAG workload retrieves from a frozen corpus in `examples/rag_corpus/` (snapshot of README, VISION, economics.py, investigation.py; see its SOURCE.txt). Editing the live files does not change the measured workload; refreshing the corpus does, and shifts the paper's §5.1 figures.
 - Tests that construct `ObservabilityTracer` should pass `seed_demo=False` (CI sets `COSTGUARD_DEMO=1`).
 - `docs/` contains academic write-ups (research paper, reports, slides), not developer docs.

@@ -39,7 +39,9 @@ measure ──► ExecutionArtifact ──► compare + gate ──► same verd
 | Offline simulator and its prices | Illustrative. Token counts are exact for the text sent, prices are made up, and no model is called. Output says so |
 | RAG Q&A demo (`costguard/rag_qa.py`) | A small lexical retriever over this repo's docs; it is the workload CI measures |
 | Android client (`android/`) | Not compiled here or in CI (no Gradle wrapper); see `android/README.md` |
-| Kubernetes / OpenShift (`k8s/`, `openshift/`) | Schema-validated in CI, never deployed; see `k8s/README.md` |
+| Kubernetes (`k8s/`) | Deployed to a kind cluster and smoke-tested in CI (`scripts/kind-up.sh` locally); see `k8s/README.md` |
+| OpenShift (`openshift/`) | Schema-checked in CI; not yet run on a cluster |
+| OpenTelemetry | App → Collector → Jaeger in Compose (`--profile demo`) and Kubernetes; traces at `localhost:16686` |
 
 ## Quickstart
 
@@ -137,8 +139,9 @@ PR comment (skipped for fork PRs). Both `fail` and `inconclusive` fail the check
   claude mcp add costguard -e DATABASE_URL=postgresql+psycopg://... -- python -m costguard.mcp_server
   ```
 - **Observability**: an in-process tracer with W3C `traceparent` propagation, span waterfalls at
-  `/observability`, percentiles, and OTLP/JSON export (`/api/v1/observability/otel`, or pushed
-  automatically when `OTEL_EXPORTER_OTLP_ENDPOINT` is set). TTFT is reported only for streamed
+  `/observability`, percentiles, and OTLP/JSON export (`/api/v1/observability/otel`). With
+  `OTEL_EXPORTER_OTLP_ENDPOINT` set, finished traces are batched to an OpenTelemetry Collector,
+  which forwards them to Jaeger (both in the Compose `demo`/`otel` profiles and in `k8s/`). TTFT is reported only for streamed
   calls; demo traces appear only with `COSTGUARD_DEMO=1` and are tagged synthetic.
 - **LLM client** (`costguard/llm.py`): OpenAI, Gemini (`GEMINI_API_KEY` or `GOOGLE_API_KEY`),
   Groq, OpenRouter, Ollama (`OLLAMA_BASE_URL`) and any OpenAI-compatible gateway. Anthropic models
