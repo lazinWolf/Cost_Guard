@@ -1,7 +1,7 @@
 """Small local interface for the complete experiment-to-report flow.
 
 Every page shows saved evidence or an empty state; nothing is invented when the database is empty
-or unreachable (a banner says so). The demo (COSTGUARD_DEMO=1) creates real runs via the mock provider.
+or unreachable (a banner says so). The demo (COSTGUARD_DEMO=1) creates real runs on the labelled offline simulator.
 """
 
 import json
@@ -15,9 +15,19 @@ from urllib.parse import parse_qs
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import auth, db
+from . import auth, db, providers
 from .llm import LLMClient
 from .observability import tracer
+from .simulator import SCRIPTED_ANALYST
+
+# How each provider is enabled (shown on Connections; values are never displayed).
+PROVIDER_SETTINGS = {
+    "simulator": "always available, offline, no model is called",
+    "openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY or GOOGLE_API_KEY", "groq": "GROQ_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY (also Anthropic models: openrouter/anthropic/...)",
+    "vertex": "VERTEX_PROJECT, with Workload Identity or gcloud credentials (no key)",
+    "ollama": "OLLAMA_BASE_URL", "gateway": "GATEWAY_URL (+ GATEWAY_API_KEY): any OpenAI-compatible endpoint",
+}
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -40,7 +50,7 @@ def _safe(load, default):
 
 def _example_spec() -> str:
     # Prefill forms with a suite this deployment can run: the support-bot suite on Vertex when
-    # configured (GKE), otherwise the mock-provider example used by the local demo stack.
+    # configured (GKE), otherwise the offline-simulator example, which runs anywhere.
     name = ("support_suite/baseline.json" if "vertex" in LLMClient.configured_providers()
             else "experiment_baseline.json")
     return (root / "examples" / name).read_text()
@@ -97,13 +107,19 @@ def dashboard(request: Request):
 
 @router.get("/connections", response_class=HTMLResponse)
 def connections(request: Request):
-    from .api import gateway_status
+    configured = providers.configured()
+    # Suggested analyst models: Vertex models priced in examples/pricing_vertex.json, each other
+    # configured provider's default model, and the scripted analyst (simulator).
+    suggestions = [f"vertex/{entry['model']}" for entry in
+                   json.loads((root / "examples" / "pricing_vertex.json").read_text())["entries"]
+                   ] if "vertex" in configured else []
+    suggestions += [f"{name}/{providers.DEFAULT_MODELS[name]}" for name in configured
+                    if name not in {"vertex", "simulator"}]
+    suggestions.append(f"simulator/{SCRIPTED_ANALYST}")
     return templates.TemplateResponse(request, "connections.html", {
-        "gateway": gateway_status(), "analyst": _safe(db.get_analyst_settings, None),
-        # Vertex models priced in examples/pricing_vertex.json, offered when Vertex is configured.
-        "vertex_models": [f"vertex/{entry['model']}" for entry in
-                          json.loads((root / "examples" / "pricing_vertex.json").read_text())["entries"]]
-        if "vertex" in LLMClient.configured_providers() else [],
+        "providers": [{"name": name, "configured": name in configured, "setting": PROVIDER_SETTINGS[name]}
+                      for name in providers.NAMES],
+        "suggestions": suggestions, "analyst": _safe(db.get_analyst_settings, None),
     })
 
 

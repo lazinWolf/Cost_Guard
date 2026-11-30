@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 
-from costguard import gateway, vertex
+from costguard import vertex
 from costguard.execution import ExperimentSpec
 from costguard.investigation import AnalystSettings, investigate
 from costguard.llm import LLMClient, LLMError
@@ -186,7 +186,7 @@ class LLMClientTests(unittest.TestCase):
             {"provider": "vertex", "model": "gemini-3.5-flash-lite",
              "input_per_million_usd": 0.30, "output_per_million_usd": 2.50}]})
         with patch.dict(os.environ, {**ENV, "VERTEX_LOCATION": "asia-south1"}), \
-                patch("costguard.llm.vertex_tokens.token", return_value="tok"):
+                patch("costguard.vertex.tokens.token", return_value="tok"):
             resp = vertex_client(handler, pricing).chat_completion(MESSAGES, provider="vertex")
         self.assertEqual(seen["url"], "https://asia-south1-aiplatform.googleapis.com/v1/projects/demo-project"
                                       "/locations/asia-south1/endpoints/openapi/chat/completions")
@@ -199,7 +199,7 @@ class LLMClientTests(unittest.TestCase):
     def test_unpriced_model_has_no_cost(self):
         body = {"choices": [{"message": {"content": "x"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1,
                                                                       "total_tokens": 2}}
-        with patch.dict(os.environ, ENV), patch("costguard.llm.vertex_tokens.token", return_value="t"):
+        with patch.dict(os.environ, ENV), patch("costguard.vertex.tokens.token", return_value="t"):
             resp = vertex_client(lambda r: httpx.Response(200, json=body)).chat_completion(MESSAGES, provider="vertex")
         self.assertIsNone(resp.cost_usd)
         self.assertEqual(resp.usage_source, "provider")
@@ -207,7 +207,7 @@ class LLMClientTests(unittest.TestCase):
     def test_thinking_model_with_no_completion_count_and_no_message(self):
         body = {"choices": [{"finish_reason": "length"}],
                 "usage": {"prompt_tokens": 9, "total_tokens": 29, "completion_tokens_details": {"reasoning_tokens": 20}}}
-        with patch.dict(os.environ, ENV), patch("costguard.llm.vertex_tokens.token", return_value="t"):
+        with patch.dict(os.environ, ENV), patch("costguard.vertex.tokens.token", return_value="t"):
             resp = vertex_client(lambda r: httpx.Response(200, json=body)).chat_completion(
                 MESSAGES, provider="vertex", model="gemini-3.8-flash")
         self.assertEqual((resp.prompt_tokens, resp.completion_tokens, resp.reasoning_tokens), (9, 20, 20))
@@ -216,13 +216,13 @@ class LLMClientTests(unittest.TestCase):
 
     def test_unreconciled_usage_is_missing_not_estimated(self):
         body = {"choices": [{"message": {"content": "x"}}], "usage": {"prompt_tokens": 9, "total_tokens": 99}}
-        with patch.dict(os.environ, ENV), patch("costguard.llm.vertex_tokens.token", return_value="t"):
+        with patch.dict(os.environ, ENV), patch("costguard.vertex.tokens.token", return_value="t"):
             resp = vertex_client(lambda r: httpx.Response(200, json=body)).chat_completion(MESSAGES, provider="vertex")
         self.assertEqual((resp.usage_source, resp.completion_tokens, resp.cost_usd), ("missing", None, None))
 
     def test_list_shaped_error_is_reported(self):
         error = [{"error": {"code": 404, "status": "NOT_FOUND", "message": "Publisher Model not found"}}]
-        with patch.dict(os.environ, ENV), patch("costguard.llm.vertex_tokens.token", return_value="t"):
+        with patch.dict(os.environ, ENV), patch("costguard.vertex.tokens.token", return_value="t"):
             with self.assertRaisesRegex(LLMError, "NOT_FOUND: Publisher Model not found"):
                 vertex_client(lambda r: httpx.Response(404, json=error)).chat_completion(
                     MESSAGES, provider="vertex", allow_simulator_fallback=False)
@@ -244,26 +244,6 @@ class LLMClientTests(unittest.TestCase):
             self.assertEqual(LLMClient()._resolve(None, None), ("simulator", "offline-simulator"))
             self.assertEqual(LLMClient()._resolve("vertex", None), ("vertex", "gemini-3.5-flash-lite"))
             self.assertEqual(LLMClient()._resolve("vertex", "gemini-3.8-flash"), ("vertex", "gemini-3.8-flash"))
-
-
-class RoutingTests(unittest.TestCase):
-    def test_targets(self):
-        self.assertEqual(gateway.chat_target("vertex", "gemini-3.5-flash-lite"),
-                         ("/chat/completions", "google/gemini-3.5-flash-lite"))
-        self.assertEqual(gateway.chat_target("groq", "m"), ("/v1/chat/completions", "groq/m"))
-        self.assertEqual((gateway.usage_source("vertex"), gateway.usage_source("groq")), ("provider", "gateway"))
-
-    def test_open_client_for_vertex_needs_no_gateway(self):
-        with patch.dict(os.environ, {**ENV, "GATEWAY_URL": "http://gw"}):
-            with gateway.open_client("vertex") as client:
-                self.assertEqual(str(client.base_url).rstrip("/"), VertexConfig("demo-project").base_url)
-            with gateway.open_client("groq") as client:
-                self.assertEqual(str(client.base_url).rstrip("/"), "http://gw")
-
-    def test_gateway_usage_is_strict(self):
-        self.assertEqual(gateway.usage_tokens("groq", {"prompt_tokens": 1, "completion_tokens": 2}), (1, 2))
-        self.assertEqual(gateway.usage_tokens("groq", {"prompt_tokens": 1}), (None, None))
-        self.assertEqual(gateway.usage_tokens("groq", None), (None, None))
 
 
 PRICING = {"version": "t", "entries": [{"provider": "vertex", "model": "gemini-3.8-flash",

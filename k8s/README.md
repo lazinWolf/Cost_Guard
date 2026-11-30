@@ -4,7 +4,7 @@
 k8s/
   base/              app (2 replicas) + runner, Postgres 17 (PVC), OpenTelemetry Collector, Jaeger,
                      Service, nginx Ingress. No namespace; overlays set it.
-  overlays/kind/     local cluster: namespace, demo mode, Bifrost gateway + mock provider
+  overlays/kind/     local cluster: namespace, demo mode (runs on the offline simulator)
   overlays/gke/      Google Kubernetes Engine: HTTPS load balancer on a static IP, sign-in required
 ```
 
@@ -25,7 +25,7 @@ kind delete cluster --name costguard
 ```
 
 The smoke test (`scripts/kind-smoke.sh`) checks readiness, runs the demo comparison through the
-in-cluster runner and Bifrost, expects the gate verdict `fail`, and confirms the app's traces
+in-cluster runner on the offline simulator, expects the gate verdict `fail`, and confirms the app's traces
 reached Jaeger through the Collector.
 
 ## Google Kubernetes Engine
@@ -63,11 +63,11 @@ One-time setup, for reference (what the current deployment uses):
   repository's `main` branch. The workflow reads `GCP_PROJECT`, `GCP_REGION`, `GKE_CLUSTER`,
   `GKE_ZONE`, `WIF_PROVIDER` and `WIF_SERVICE_ACCOUNT` from repository variables. No keys are stored.
 
-The GKE overlay has no model gateway and demo mode off: comparisons, gates, artifacts, the UI,
-API, CLI and traces work. Models are reached on **Vertex AI without API keys**: experiments and
+The GKE overlay has demo mode off: comparisons, gates, artifacts, the UI, API, CLI and traces
+work. Models are reached on **Vertex AI without API keys**: experiments and
 the investigator with provider `vertex` (for example `vertex/gemini-3.5-flash-lite` in Connections,
-`examples/experiment_vertex.json` as a smoke test, or the 16-case `examples/support_suite/`) call Vertex directly from the runner. Other providers would
-need `GATEWAY_URL` pointed at a configured gateway.
+`examples/experiment_vertex.json` as a smoke test, or the 16-case `examples/support_suite/`) call Vertex directly from the runner. Keyed providers (Groq,
+OpenRouter...) would need their key in a Secret referenced by the API and runner Deployments.
 
 **Vertex AI setup (once per project).** The overlay creates Kubernetes service account `costguard`
 (API and runner Deployments use it) annotated for Google service account
@@ -93,7 +93,7 @@ Jaeger is not exposed: `kubectl -n costguard port-forward svc/jaeger 16686:16686
 | Runner (`costguard-runner`) | Polls the Postgres job queue; jobs are leased, never replayed after a lost lease. Logs `job_started` / `job_finished`. |
 | Postgres | Single replica on a 5Gi PVC (`Recreate` strategy). |
 | Tracing | The app pushes OTLP/HTTP to `otel-collector:4318` (batched, one exporter thread); the Collector forwards to Jaeger over OTLP/gRPC. Pipeline: `base/otel-collector-config.yaml` (also used by Docker Compose). Jaeger keeps traces in memory. |
-| Model gateway | `GATEWAY_URL` (default `http://bifrost:8080`). Only the kind overlay deploys Bifrost, with the mock provider. Provider `vertex` bypasses it (GKE: Workload Identity). |
+| Model providers | Called directly by the API and runner (`costguard/providers.py`). GKE: `vertex` via Workload Identity. kind: the offline simulator. No gateway is deployed; `GATEWAY_URL` can point at any OpenAI-compatible endpoint. |
 
 Secrets in `base/secret.yaml` are placeholders (`change-me`). Replace them for anything but a
 throwaway cluster.

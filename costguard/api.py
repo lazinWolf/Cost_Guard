@@ -5,18 +5,18 @@ import os
 from decimal import Decimal
 from pathlib import Path
 
-import httpx
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import Field
 
-from . import db
+from . import db, providers
 from .analysis import _compare, _mean
 from .economics import case_cost, compare_artifacts
 from .execution import ExecutionArtifact, ExperimentSpec
 from .investigation import AnalystSettings, InvestigationInput
 from .llm import SIMULATOR, LLMError, ProviderName, default_llm_client
+from .simulator import SCRIPTED_ANALYST
 from .models import ComparisonPolicy, PricingCatalog, Schema
 from .observability import tracer
 
@@ -28,8 +28,14 @@ def analyst_settings():
     return {"settings": db.get_analyst_settings()}
 
 
+def _known_provider(provider: str) -> None:
+    if provider not in providers.NAMES:
+        raise HTTPException(422, f"unknown provider {provider!r}; choose one of {sorted(providers.NAMES)}")
+
+
 @router.put("/analyst")
 def configure_analyst(settings: AnalystSettings):
+    _known_provider(settings.provider)
     db.save_analyst_settings(settings)
     return {"settings": settings.model_dump(mode="json")}
 
@@ -37,18 +43,14 @@ def configure_analyst(settings: AnalystSettings):
 @router.post("/demo", status_code=202)
 def start_demo():
     if os.environ.get("COSTGUARD_DEMO") != "1":
-        raise HTTPException(404, "Demo is disabled. Start Compose with COSTGUARD_DEMO=1 and --profile demo.")
-    from .bootstrap_gateway import bootstrap
-    try:
-        bootstrap()
-    except (httpx.HTTPError, RuntimeError) as exc:
-        raise HTTPException(503, "Demo gateway setup failed. Check that the demo profile is running.") from exc
+        raise HTTPException(404, "Demo is disabled. Start CostGuard with COSTGUARD_DEMO=1.")
+    # Both runs and the analyst use the offline simulator: real calls, labelled, no provider needed.
     root = Path(__file__).resolve().parent.parent
     specs = [ExperimentSpec.model_validate_json((root / "examples" / f"experiment_{name}.json").read_text())
              for name in ("baseline", "candidate")]
     if db.get_analyst_settings() is None:
-        db.save_analyst_settings(AnalystSettings(provider="costguard-mock", model="analyst",
-            pricing_version="mock-demo", input_per_million_usd=0, output_per_million_usd=0))
+        db.save_analyst_settings(AnalystSettings(provider=SIMULATOR, model=SCRIPTED_ANALYST,
+            pricing_version="simulator-demo", input_per_million_usd=0, output_per_million_usd=0))
     return {"baseline_job_id": db.create_job(specs[0]), "candidate_job_id": db.create_job(specs[1]),
             "pricing": specs[0].pricing.model_dump(mode="json"),
             "policy": {"max_cost_increase_percent": 10, "min_candidate_quality_score": 1}}
@@ -139,25 +141,9 @@ def readiness():
     return {"status": "ok"}
 
 
-@router.get("/gateway")
-def gateway_status():
-    from .investigation_worker import gateway_headers
-    url = os.environ.get("GATEWAY_URL", "http://bifrost:8080")
-    # Only a deployment that publishes the gateway's UI sets this; never guess a URL (on a public
-    # deployment a localhost default would send visitors to their own machine).
-    settings_url = os.environ.get("BIFROST_PUBLIC_URL") or None
-    try:
-        with httpx.Client(timeout=3, headers=gateway_headers()) as client:
-            response = client.get(f"{url}/v1/models")
-            response.raise_for_status()
-            models = response.json().get("data", [])
-        return {"status": "connected", "models": [m.get("id") for m in models], "settings_url": settings_url}
-    except (httpx.HTTPError, ValueError):
-        return {"status": "unavailable", "models": [], "settings_url": settings_url}
-
-
 @router.post("/suites")
 def put_suite(spec: ExperimentSpec):
+    _known_provider(spec.provider)
     return {"suite_id": db.save_suite(spec)}
 
 
@@ -215,6 +201,7 @@ def baseline(suite_id: str):
 
 @router.post("/jobs")
 def start_job(spec: ExperimentSpec):
+    _known_provider(spec.provider)
     return {"job_id": db.create_job(spec)}
 
 

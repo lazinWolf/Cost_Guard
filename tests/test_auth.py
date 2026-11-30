@@ -99,14 +99,5 @@ class AuthOnTests(unittest.TestCase):
         self.assertNotIn("strict-transport-security", self.client.get("/health").headers)
 
 
-class PublicUrlTests(unittest.TestCase):
-    def test_gateway_settings_link_is_never_a_guessed_localhost(self):
-        from costguard.api import gateway_status
-        with patch.dict(os.environ, {"BIFROST_PUBLIC_URL": "", "GATEWAY_URL": "http://127.0.0.1:9"}):
-            self.assertIsNone(gateway_status()["settings_url"])
-        with patch.dict(os.environ, {"BIFROST_PUBLIC_URL": "http://localhost:8080", "GATEWAY_URL": "http://127.0.0.1:9"}):
-            self.assertEqual(gateway_status()["settings_url"], "http://localhost:8080")
-
-
 if __name__ == "__main__":
     unittest.main()

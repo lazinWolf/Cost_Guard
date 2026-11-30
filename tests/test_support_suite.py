@@ -60,7 +60,7 @@ class SupportSuiteTests(unittest.TestCase):
                 "choices": [{"message": {"content": "Plus costs $6 per month or $60 per year."}}],
                 "usage": {"prompt_tokens": 500, "completion_tokens": 20}})
 
-        with patch.object(runner, "open_client", lambda provider: httpx.Client(
+        with patch.object(runner.providers, "open_client", lambda provider: httpx.Client(
                 base_url="http://vertex.test", transport=httpx.MockTransport(reply))):
             artifact = runner.execute_spec(spec)
         self.assertEqual(len(artifact.cases), len(spec.cases))

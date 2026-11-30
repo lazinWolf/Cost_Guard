@@ -111,6 +111,9 @@ def main(argv=None) -> int:
             print(json.dumps({"artifact_id": artifact_id, "created": created}))
         elif args.command == "run":
             spec = ExperimentSpec.model_validate(_read(args.spec))
+            from .providers import NAMES
+            if spec.provider not in NAMES:
+                raise ValueError(f"unknown provider {spec.provider!r}; choose one of {sorted(NAMES)}")
             job_id = db.create_job(spec)
             print(json.dumps({"job_id": job_id}), flush=True)
             if args.wait:

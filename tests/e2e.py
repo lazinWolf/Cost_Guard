@@ -15,7 +15,6 @@ import httpx
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from costguard.bootstrap_gateway import bootstrap
 from costguard import db
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,13 +65,10 @@ async def check_mcp(report_id, baseline_id, candidate_id, pricing):
 
 
 def main():
-    bootstrap()
     baseline = json.loads((ROOT / "examples/experiment_baseline.json").read_text())
     candidate = json.loads((ROOT / "examples/experiment_candidate.json").read_text())
     with httpx.Client(base_url=BASE, timeout=10) as client:
         assert request(client, "GET", "/api/v1/ready")["status"] == "ok"
-        gateway = request(client, "GET", "/api/v1/gateway")
-        assert gateway["status"] == "connected", gateway
         assert request(client, "POST", "/api/v1/suites", json=baseline)["suite_id"] == "demo-suite"
         demo = request(client, "POST", "/api/v1/demo") if os.environ.get("COSTGUARD_DEMO") == "1" else {}
         baseline_id = completed_job(client, baseline, demo.get("baseline_job_id"))
@@ -82,7 +78,7 @@ def main():
         for artifact in (left, right):
             assert len(artifact["cases"]) == 3
             assert all(case["status"] == "ok" for case in artifact["cases"])
-            assert all(call["usage_source"] == "gateway"
+            assert all(call["provider"] == "simulator" and call["usage_source"] == "provider"
                        for case in artifact["cases"] for call in case["calls"])
         assert request(client, "POST", "/api/v1/artifacts", json=left)["created"] is False
         request(client, "PUT", "/api/v1/baselines/demo-suite",
@@ -102,7 +98,7 @@ def main():
         assert request(client, "GET", f"/api/v1/comparisons/{saved['id']}")["report"]["status"] == "fail"
         # The investigation uses a separate analyst model, then proposes a measured experiment.
         request(client, "PUT", "/api/v1/analyst", json={
-            "provider": "costguard-mock", "model": "analyst", "pricing_version": "mock-analyst",
+            "provider": "simulator", "model": "scripted-analyst", "pricing_version": "simulator",
             "input_per_million_usd": 0, "output_per_million_usd": 0,
         })
         investigation_id = request(client, "POST", "/api/v1/investigations", json={
@@ -186,7 +182,7 @@ def main():
         ], check=False, capture_output=True, text=True)
         assert result.returncode == 1, result.stderr
         assert json.loads(output.read_text())["status"] == "fail"
-    print("CostGuard demo integration passed: gateway, jobs, artifacts, comparison, policy, scenario, investigation, proposed experiment, UI, CLI, MCP")
+    print("CostGuard demo integration passed: simulator, jobs, artifacts, comparison, policy, scenario, investigation, proposed experiment, UI, CLI, MCP")
 
 
 if __name__ == "__main__":

@@ -5,11 +5,10 @@
 # image from Artifact Registry and, on the first deploy, creates the database and sign-in Secrets
 # with random passwords (the base placeholder Secret is removed so it can never overwrite them).
 #
-# No model gateway is deployed: comparisons, gates, artifacts, the UI, API, CLI and traces work.
 # Models are reached on Google Vertex AI without API keys: the API and runner run as the
 # `costguard` service account (Workload Identity) and experiments / the investigator with
-# provider "vertex" call Vertex directly (see costguard/vertex.py). Other providers would need
-# GATEWAY_URL pointed at a configured OpenAI-compatible gateway.
+# provider "vertex" call Vertex directly (see costguard/providers.py and vertex.py). Keyed
+# providers would need their key in a Secret referenced by both Deployments.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: costguard
@@ -29,13 +28,6 @@ patches:
         # example gemini-3.8-flash) need VERTEX_LOCATION=global.
         VERTEX_PROJECT: PROJECT_ID
         VERTEX_LOCATION: global
-  - target:
-      kind: ConfigMap
-      name: costguard-config
-    patch: |-
-      # No gateway is deployed here; leaving the base's GATEWAY_URL would offer an unreachable one.
-      - op: remove
-        path: /data/GATEWAY_URL
   - patch: |-
       apiVersion: apps/v1
       kind: Deployment

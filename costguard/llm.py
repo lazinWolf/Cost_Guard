@@ -15,7 +15,8 @@ are reported on the response (`rate_limit_retries`) but are not workload retries
 
 Passing a `hook.CaseRecorder` records each call into an ExecutionArtifact case, so the same
 calls can be compared and gated by the economic engine.
-Anthropic models are reached through the gateway (GATEWAY_URL, e.g. Bifrost) or OpenRouter.
+Providers are defined once in providers.py, shared with the experiment runner and the investigator.
+Anthropic models are reached through OpenRouter or a gateway (GATEWAY_URL, any OpenAI-compatible endpoint).
 Google Vertex AI ("vertex": Gemini and Model Garden) needs no API key: it uses OAuth tokens from
 Workload Identity or gcloud (see vertex.py). It is never chosen automatically; ask for it explicitly.
 """
@@ -24,41 +25,28 @@ from __future__ import annotations
 
 import json
 import os
-import re
-import threading
 import time
 from dataclasses import asdict, dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Dict, Final, List, Literal, Optional, Sequence, get_args
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence, get_args
 
 import httpx
 
 from .models import ModelCall, PricingCatalog
 from .observability import tracer
-from .vertex import VertexConfig, VertexError, error_detail, tokens as vertex_tokens, vertex_model_id, vertex_usage
+from . import simulator
+from .providers import (DEFAULT_MODELS, KEYED as PROVIDERS, MAX_RATE_LIMIT_RETRIES, MAX_RETRY_WAIT_S,
+                        ProviderError, api_key, configured, endpoint, model_id,
+                        pacer, usage_source as provider_usage_source, usage_tokens)
+from .simulator import SIMULATOR
+from .vertex import error_detail
 
 if TYPE_CHECKING:
     from .hook import CaseRecorder
 
-SIMULATOR: Final = "simulator"
-PROVIDERS = {
-    # name: (base URL, API-key env vars in order of preference)
-    "openai": ("https://api.openai.com/v1", ("OPENAI_API_KEY",)),
-    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", ("GEMINI_API_KEY", "GOOGLE_API_KEY")),
-    "groq": ("https://api.groq.com/openai/v1", ("GROQ_API_KEY",)),
-    "openrouter": ("https://openrouter.ai/api/v1", ("OPENROUTER_API_KEY",)),
-}
 ProviderName = Literal["openai", "gemini", "groq", "openrouter", "vertex", "ollama", "gateway", "simulator"]
-DEFAULT_MODELS = {"openai": "gpt-4o-mini", "gemini": "gemini-3.5-flash-lite", "groq": "openai/gpt-oss-20b",
-                  "openrouter": "nvidia/nemotron-3.5-lightning:free", "vertex": "gemini-3.5-flash-lite",
-                  "ollama": "llama3", "gateway": "gpt-4o-mini", SIMULATOR: "offline-simulator"}
 assert set(get_args(ProviderName)) == set(DEFAULT_MODELS), "ProviderName must list every provider"
-# Seconds between calls per provider; free tiers allow roughly 30 (Groq), 10-15 (Gemini) and
-# 20 (OpenRouter) requests per minute. Override with COSTGUARD_MIN_INTERVAL_<PROVIDER>.
-DEFAULT_MIN_INTERVAL = {"groq": 2.5, "gemini": 6.5, "openrouter": 3.5}
 RETRY_STATUSES = {429, 503}
-MAX_RATE_LIMIT_RETRIES = 4
-MAX_RETRY_WAIT_S = 60.0
 
 
 class LLMError(RuntimeError):
@@ -82,7 +70,7 @@ class LLMResponse:
     latency_ms: float
     ttft_ms: Optional[float]
     cost_usd: Optional[float]
-    usage_source: str  # "provider" | "missing"
+    usage_source: str  # "provider" | "gateway" | "missing"
     simulated: bool
     requested_provider: Optional[str] = None
     fallback_reason: Optional[str] = None
@@ -121,43 +109,14 @@ class _RetryableHTTPError(Exception):
         self.status, self.wait = status, wait
 
 
-def _sim_tokens(text: str) -> int:
-    """The simulator's own tokenizer: about 4 tokens per 3 words. Exact for the simulator."""
-    return max(len(text.split()) * 4 // 3, 1)
+_sim_tokens = simulator.sim_tokens
 
 
 class OfflineSimulator:
     """Deterministic stand-in model for offline demos and tests. It performs no reasoning."""
 
     def generate(self, messages: List[LLMMessage]) -> str:
-        user = " ".join(m.content for m in messages if m.role == "user")
-        context = " ".join(m.content for m in messages if m.role == "system")
-        terms = ", ".join(list(dict.fromkeys(re.findall(r"[A-Za-z_]{5,}", user)))[:5])
-        sources = sorted(set(re.findall(r"^\[([\w./-]+\.\w+)\]$", context, re.MULTILINE)))
-        answer = f"[offline simulator: no model was called] Request terms: {terms or 'none'}."
-        if sources:
-            answer += f" Context supplied from: {', '.join(sources)}."
-        return answer
-
-
-class _Pacer:
-    """Spaces calls to one provider so free-tier request-per-minute limits are respected."""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._next: Dict[str, float] = {}
-
-    def wait(self, provider: str) -> None:
-        interval = float(os.environ.get(f"COSTGUARD_MIN_INTERVAL_{provider.upper()}",
-                                        DEFAULT_MIN_INTERVAL.get(provider, 0)))
-        if interval <= 0:
-            return
-        with self._lock:
-            now = time.monotonic()
-            start = max(now, self._next.get(provider, 0.0))
-            self._next[provider] = start + interval
-        if start > now:
-            time.sleep(start - now)
+        return simulator.answer([{"role": m.role, "content": m.content} for m in messages])
 
 
 class LLMClient:
@@ -166,7 +125,7 @@ class LLMClient:
     def __init__(self, pricing: Optional[PricingCatalog] = None):
         self.pricing = pricing
         self.simulator = OfflineSimulator()
-        self.pacer = _Pacer()
+        self.pacer = pacer  # shared with the runner and investigator
 
     def chat_completion(
         self,
@@ -208,7 +167,8 @@ class LLMClient:
             prompt_tokens, completion_tokens = result.prompt_tokens, result.completion_tokens
             observed = prompt_tokens is not None and completion_tokens is not None
             cost = self._cost(served, model, result) if observed else None
-            usage_source: Literal["provider", "missing"] = "provider" if observed else "missing"
+            usage_source: Literal["provider", "gateway", "missing"] = (
+                provider_usage_source(served) if observed else "missing")
             # Generation speed excludes time to first token when it is known (streamed calls).
             generation_ms = latency_ms - result.ttft_ms if result.ttft_ms is not None else latency_ms
             tokens_per_sec = (round(completion_tokens / (generation_ms / 1000.0), 1)
@@ -255,28 +215,17 @@ class LLMClient:
     @classmethod
     def configured_providers(cls) -> List[str]:
         """Providers this deployment can actually reach (the UI offers only these)."""
-        names: List[str] = [SIMULATOR]
-        names += [name for name in PROVIDERS if cls._key(name)]
-        try:
-            VertexConfig.from_env()
-            names.append("vertex")
-        except VertexError:
-            pass
-        if os.environ.get("OLLAMA_BASE_URL"):
-            names.append("ollama")
-        if os.environ.get("GATEWAY_URL"):
-            names.append("gateway")
-        return names
+        return configured()
 
     @staticmethod
     def _key(provider: str) -> Optional[str]:
-        return next((os.environ[name] for name in PROVIDERS[provider][1] if os.environ.get(name)), None)
+        return api_key(provider)
 
     def _resolve(self, provider: Optional[str], model: Optional[str]) -> tuple[str, str]:
         if provider:
             if provider == "anthropic":
-                raise LLMError("call Anthropic models through the gateway (provider='gateway') or "
-                               "OpenRouter (provider='openrouter', model='anthropic/...')")
+                raise LLMError("call Anthropic models through OpenRouter (provider='openrouter', "
+                               "model='anthropic/...') or a gateway (provider='gateway')")
             if provider not in DEFAULT_MODELS:
                 raise LLMError(f"unknown provider {provider!r}; choose one of {sorted(DEFAULT_MODELS)}")
             return provider, model or DEFAULT_MODELS[provider]
@@ -292,40 +241,22 @@ class LLMClient:
     def _execute(self, messages, provider, model, temperature, max_tokens, timeout, stream) -> _ProviderResult:
         if provider == SIMULATOR:
             return self._simulate(messages)
-        headers: Dict[str, str] = {}
-        parse_usage = _usage_tokens
-        sent_model = model
-        if provider == "vertex":
-            try:
-                base_url, api_key = VertexConfig.from_env().base_url, None
-            except VertexError as exc:
-                raise LLMError(str(exc)) from exc
-            parse_usage, sent_model = vertex_usage, vertex_model_id(model)
-        elif provider in PROVIDERS:
-            base_url, api_key = PROVIDERS[provider][0], self._key(provider)
-            if not api_key:
-                raise LLMError(f"{' or '.join(PROVIDERS[provider][1])} is not set")
-            if provider == "openrouter":
-                headers["X-Title"] = "CostGuard"
-        elif provider == "ollama":
-            base_url, api_key = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434") + "/v1", None
-        else:  # gateway (Bifrost authenticates with a virtual key header)
-            base_url, api_key = os.environ.get("GATEWAY_URL", "http://localhost:8080") + "/v1", None
-            if os.environ.get("BIFROST_VIRTUAL_KEY"):
-                headers["x-bf-vk"] = os.environ["BIFROST_VIRTUAL_KEY"]
+        try:
+            target = endpoint(provider)
+        except ProviderError as exc:
+            raise LLMError(str(exc)) from exc
+        sent_model = model_id(provider, model)
+
+        def parse_usage(usage):
+            return usage_tokens(provider, usage)
 
         retries = 0
         while True:
             self.pacer.wait(provider)
             try:
-                if provider == "vertex":  # cached; refreshed shortly before expiry
-                    try:
-                        api_key = vertex_tokens.token()
-                    except VertexError as exc:
-                        raise LLMError(str(exc)) from exc
-                result = self._call_openai_compatible(base_url, api_key, messages, sent_model, temperature,
-                                                      max_tokens, timeout, stream, extra_headers=headers,
-                                                      parse_usage=parse_usage)
+                result = self._call_openai_compatible(target.base_url, None, messages, sent_model, temperature,
+                                                      max_tokens, timeout, stream, extra_headers=target.headers,
+                                                      parse_usage=parse_usage, auth=target.auth)
                 result.retries = retries
                 return result
             except _RetryableHTTPError as exc:
@@ -351,7 +282,7 @@ class LLMClient:
 
     def _call_openai_compatible(self, base_url, api_key, messages, model, temperature,
                                 max_tokens, timeout, stream=False, transport=None,
-                                extra_headers=None, parse_usage=None) -> _ProviderResult:
+                                extra_headers=None, parse_usage=None, auth=None) -> _ProviderResult:
         parse_usage = parse_usage or _usage_tokens
         payload: Dict[str, Any] = {
             "model": model,
@@ -364,7 +295,7 @@ class LLMClient:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         url = f"{base_url.rstrip('/')}/chat/completions"
-        with httpx.Client(timeout=timeout, transport=transport) as client:
+        with httpx.Client(timeout=timeout, transport=transport, auth=auth) as client:
             if not stream:
                 resp = client.post(url, json=payload, headers=headers)
                 _raise_for_status(resp)

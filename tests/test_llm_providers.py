@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import httpx
 
-from costguard import llm
+from costguard import llm, providers
 from costguard.config import load_env
 from costguard.llm import LLMClient, LLMError
 from costguard.rag_qa import score_case
@@ -81,7 +81,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(seen, {"url": "https://openrouter.ai/api/v1/chat/completions", "auth": "Bearer o"})
 
     def test_pacer_spaces_calls(self):
-        pacer = llm._Pacer()
+        pacer = providers.Pacer()
         with patch.dict(os.environ, {"COSTGUARD_MIN_INTERVAL_GEMINI": "5"}), \
                 patch("costguard.llm.time.sleep") as sleep, patch("costguard.llm.time.monotonic", return_value=100.0):
             pacer.wait("gemini")

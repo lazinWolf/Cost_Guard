@@ -10,10 +10,9 @@ from uuid import uuid4
 
 import httpx
 
-from . import db
+from . import db, providers
 from .economics import case_cost
 from .execution import Call, CaseExecution, CaseInput, ExecutionArtifact, ExperimentSpec, Step
-from .gateway import chat_target, gateway_headers, open_client, usage_source, usage_tokens
 from .investigation_worker import execute_investigation
 
 
@@ -60,22 +59,19 @@ def run_case(spec: ExperimentSpec, case: CaseInput, client: httpx.Client,
                 output_tokens: int | None = None
                 call_status: Literal["ok", "error"] = "error"
                 try:
-                    path, model_id = chat_target(spec.provider, spec.model)
-                    response = client.post(
-                        path,
-                        json={"model": model_id,
-                              "messages": [{"role": "system", "content": spec.system_prompt},
-                                           {"role": "user", "content": text}],
-                              "max_tokens": spec.limits.max_output_tokens,
-                              "stream": False},
-                        timeout=spec.limits.timeout_seconds,
-                    )
+                    response = providers.post_chat(client, spec.provider, {
+                        "model": providers.model_id(spec.provider, spec.model),
+                        "messages": [{"role": "system", "content": spec.system_prompt},
+                                     {"role": "user", "content": text}],
+                        "max_tokens": spec.limits.max_output_tokens,
+                        "stream": False,
+                    }, timeout=spec.limits.timeout_seconds)
                     response.raise_for_status()
                     data = response.json()
                     answer = data["choices"][0]["message"]["content"] or ""
-                    input_tokens, output_tokens = usage_tokens(spec.provider, data.get("usage"))
+                    input_tokens, output_tokens = providers.usage_tokens(spec.provider, data.get("usage"))
                     if input_tokens is not None and output_tokens is not None:
-                        call_usage = usage_source(spec.provider)
+                        call_usage = providers.usage_source(spec.provider)
                     else:
                         input_tokens = output_tokens = None
                     call_status = "ok"
@@ -121,7 +117,7 @@ def execute_spec(spec: ExperimentSpec) -> ExecutionArtifact:
     """
     cases: list[CaseExecution] = []
     spent = Decimal("0")
-    with open_client(spec.provider) as client:
+    with providers.open_client(spec.provider) as client:
         for input_case in spec.cases:
             if spec.limits.stop_after_usd is not None and spent >= spec.limits.stop_after_usd:
                 break
@@ -134,7 +130,12 @@ def execute_spec(spec: ExperimentSpec) -> ExecutionArtifact:
     return _artifact(spec, cases)
 
 
-def execute_job(job_id: str, spec: ExperimentSpec, gateway_url: str | None = None) -> str:
+def execute_job(job_id: str, spec: ExperimentSpec) -> str:
+    try:
+        client = providers.open_client(spec.provider)
+    except providers.ProviderError as exc:  # names a missing setting, never a secret
+        db.update_job(job_id, state="failed", error=f"Provider unavailable: {exc}")
+        return job_id
     cases: list[CaseExecution] = []
     spent = Decimal("0")
     heartbeat_stop = threading.Event()
@@ -151,9 +152,7 @@ def execute_job(job_id: str, spec: ExperimentSpec, gateway_url: str | None = Non
     heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
     heartbeat_thread.start()
     try:
-        # Vertex is called directly with Workload Identity; other providers go through the gateway.
-        with (httpx.Client(base_url=gateway_url, headers=gateway_headers()) if gateway_url
-              else open_client(spec.provider)) as client:
+        with client:
             for input_case in spec.cases:
                 job = db.get_job(job_id)
                 if job is None or job["state"] == "cancelled":
