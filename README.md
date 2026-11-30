@@ -22,7 +22,7 @@ lower it. The gate returns one of three verdicts, and **inconclusive is never tr
 
 ```
 measure ──► ExecutionArtifact ──► compare + gate ──► same verdict in:
-(runner via gateway,  (cases → calls,    (costguard/economics.py,   • CI PR check + comment
+(runner,              (cases → calls,    (costguard/economics.py,   • CI PR check + comment
  hook in your app,     usage source,      costguard/analysis.py)    • CLI  python -m costguard gate
  costguard measure)    steps, scores)                               • Web UI and REST API
                                                                     • MCP  check_gate tool
@@ -52,17 +52,18 @@ python -m unittest discover          # no database or API keys needed
 python simulate_pr_bot.py            # the CI gate, locally: top_k 2 → 6 fails on ECSO
 ```
 
-### Full stack (Postgres, API/UI, runner, Bifrost gateway, mock provider)
+### Full stack (Postgres, API/UI, runner, OpenTelemetry Collector, Jaeger)
 
 ```bash
 cp .env.example .env
 COSTGUARD_DEMO=1 docker compose --profile demo up -d --build --wait
-# browse http://localhost:8000 — "Create demo comparison" runs real jobs via the mock provider
+# browse http://localhost:8000 — "Create demo comparison" runs real jobs on the offline simulator
 docker compose --profile demo exec -T app python -m tests.e2e
 ```
 
-Without the demo profile, point the runner at any OpenAI-compatible gateway with `GATEWAY_URL`
-(and `BIFROST_VIRTUAL_KEY` for Bifrost). To run against Postgres alone:
+The app and runner call model providers directly (`costguard/providers.py`); enable one by
+setting its key in `.env` (see `.env.example`). Any other OpenAI-compatible endpoint (LiteLLM,
+vLLM, your own Bifrost...) is provider `gateway` at `GATEWAY_URL`. To run against Postgres alone:
 `docker compose up -d --wait postgres` and
 `DATABASE_URL=postgresql+psycopg://costguard:costguard-local@127.0.0.1:55432/costguard alembic upgrade head`.
 
@@ -90,7 +91,7 @@ provider's reported usage (or marking it missing).
 
 **Through the runner.** Queue an `ExperimentSpec` (`examples/experiment_*.json`) with
 `python -m costguard run spec.json --wait` or `POST /api/v1/jobs`; the runner executes each case
-through the gateway and saves the artifact.
+on the spec's provider and saves the artifact.
 
 **Without the queue.** `python -m costguard execute spec.json --output run.json` runs a spec's
 cases from this machine (no database, no runner) and writes the artifact for `gate`.
@@ -165,9 +166,11 @@ PR comment (skipped for fork PRs). Both `fail` and `inconclusive` fail the check
   `OTEL_EXPORTER_OTLP_ENDPOINT` set, finished traces are batched to an OpenTelemetry Collector,
   which forwards them to Jaeger (both in the Compose `demo`/`otel` profiles and in `k8s/`). TTFT is reported only for streamed
   calls; demo traces appear only with `COSTGUARD_DEMO=1` and are tagged synthetic.
-- **LLM client** (`costguard/llm.py`): OpenAI, Gemini (`GEMINI_API_KEY` or `GOOGLE_API_KEY`),
-  Groq, OpenRouter, Ollama (`OLLAMA_BASE_URL`) and any OpenAI-compatible gateway. Anthropic models
-  are reached through the gateway or OpenRouter. Keys are read from `.env` by the CLI, app and
+- **Providers** (`costguard/providers.py`, one table for the LLM client, the runner and the
+  investigator): OpenAI, Gemini (`GEMINI_API_KEY` or `GOOGLE_API_KEY`), Groq, OpenRouter, Vertex AI
+  (no key), Ollama (`OLLAMA_BASE_URL`), any OpenAI-compatible endpoint as `gateway` (`GATEWAY_URL`),
+  and the labelled offline simulator, served in-process. Anthropic models are reached through
+  OpenRouter or a gateway. Keys are read from `.env` by the CLI, app and
   demos. Reasoning models' hidden reasoning is kept apart from the answer, and answers cut off by
   `max_tokens` are flagged, so an empty reply is never scored as a success. Free tiers are paced per
   provider (`COSTGUARD_MIN_INTERVAL_<PROVIDER>`), and 429s are retried using `Retry-After`. With no

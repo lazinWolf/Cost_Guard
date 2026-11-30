@@ -48,7 +48,7 @@
   - **CI/CD CLI Gate (`costguard/__main__.py`):** Headless gate CLI returning exit code 0 (Pass) or 1 (Fail) for GitHub Actions.
   - **LLM Agent with Guardrails (`costguard/investigation.py`):** ReAct agent with explicit tool schemas (`inspect_comparison`, `inspect_case`, `propose_prompt_experiment`). Enforces strict spend limits ($0.10) and prevents hallucinations by verifying all evidence citations.
   - **Developer Tools Integration (`costguard/mcp_server.py`):** Model Context Protocol (MCP) server allowing tools like Cursor and Claude to inspect economic profiles.
-  - **Infrastructure:** Docker Compose, PostgreSQL 17, Bifrost AI Gateway, FastAPI backend.
+  - **Infrastructure:** Docker Compose and Kubernetes (kind, GKE), PostgreSQL 17, FastAPI backend, OpenTelemetry Collector + Jaeger; models called directly (Vertex AI, OpenAI-compatible providers, offline simulator). An external gateway such as Bifrost (used up to mid-semester) remains optional via `GATEWAY_URL`.
 
 ### Criterion 5: Limitations & Failure Analysis
 - **Question:** What does NOT work? What are the limitations and potential sources of error?

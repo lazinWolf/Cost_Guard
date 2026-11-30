@@ -7,7 +7,7 @@ import httpx
 from costguard.economics import compare_artifacts
 from costguard.execution import ExperimentSpec
 from costguard.investigation import AnalystSettings, Conclusion, EvidenceTools, PromptProposal, investigate
-from demo.mock_provider import analyst_message
+from costguard.simulator import analyst_message
 from tests.test_execution import artifact
 
 
@@ -50,7 +50,7 @@ class InvestigationTests(unittest.TestCase):
 
         def handle(request):
             body = json.loads(request.content)
-            self.assertEqual(body["model"], "test/analyst")
+            self.assertEqual(body["model"], "analyst")
             self.assertTrue(body["tools"])
             return response(analyst_message(body["messages"]))
 

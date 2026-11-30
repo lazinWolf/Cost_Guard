@@ -20,12 +20,12 @@ fi
 kind load docker-image "$IMAGE" --name "$CLUSTER"
 
 kubectl apply -k k8s/overlays/kind
-for deployment in postgres jaeger otel-collector bifrost mock-provider costguard-api costguard-runner; do
+for deployment in postgres jaeger otel-collector costguard-api costguard-runner; do
   kubectl -n "$NS" rollout status "deployment/$deployment" --timeout=300s
 done
 # Pick up a rebuilt image with the same tag.
-kubectl -n "$NS" rollout restart deployment/costguard-api deployment/costguard-runner deployment/mock-provider
-for deployment in costguard-api costguard-runner mock-provider; do
+kubectl -n "$NS" rollout restart deployment/costguard-api deployment/costguard-runner
+for deployment in costguard-api costguard-runner; do
   kubectl -n "$NS" rollout status "deployment/$deployment" --timeout=300s
 done
 

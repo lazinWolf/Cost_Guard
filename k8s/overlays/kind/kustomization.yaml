@@ -1,5 +1,5 @@
-# Local cluster (kind): the base plus the demo gateway (Bifrost) and the deterministic mock
-# provider, so experiments, investigations and the demo comparison work without API keys.
+# Local cluster (kind): the base in demo mode. Experiments, investigations and the demo
+# comparison run on the labelled offline simulator, so nothing needs an API key.
 #   kind create cluster --name costguard --config k8s/overlays/kind/cluster.yaml
 #   docker build -t costguard:latest . && kind load docker-image costguard:latest --name costguard
 #   kubectl apply -k k8s/overlays/kind
@@ -10,7 +10,6 @@ namespace: costguard
 resources:
   - namespace.yaml
   - ../../base
-  - gateway.yaml
 patches:
   - target:
       kind: ConfigMap
@@ -19,6 +18,3 @@ patches:
       - op: replace
         path: /data/COSTGUARD_DEMO
         value: "1"
-      - op: add
-        path: /data/BIFROST_PUBLIC_URL
-        value: "http://localhost:8080"

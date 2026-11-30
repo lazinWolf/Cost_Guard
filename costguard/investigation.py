@@ -9,7 +9,7 @@ from pydantic import Field, ValidationError
 
 from .economics import case_cost
 from .execution import ExecutionArtifact, ExperimentSpec
-from .gateway import chat_target, usage_tokens
+from . import providers
 from .models import Schema
 
 PROMPT_VERSION = "economic-investigator:v1"
@@ -213,9 +213,8 @@ def investigate(question: str, settings: AnalystSettings, tools: EvidenceTools,
         progress(result)
         seen_references = tools.references.copy()
         try:
-            path, model_id = chat_target(settings.provider, settings.model)
-            response = client.post(path, json={
-                "model": model_id, "messages": messages,
+            response = providers.post_chat(client, settings.provider, {
+                "model": providers.model_id(settings.provider, settings.model), "messages": messages,
                 "tools": TOOLS, "tool_choice": "auto", "max_tokens": settings.max_output_tokens,
                 "stream": False,
             }, timeout=settings.timeout_seconds)
@@ -223,7 +222,7 @@ def investigate(question: str, settings: AnalystSettings, tools: EvidenceTools,
             data = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
-            state, error = "failed", f"Analyst gateway request failed{f' (HTTP {status})' if status else ''}. Check Connections."
+            state, error = "failed", f"Analyst model request failed{f' (HTTP {status})' if status else ''}. Check Connections."
             result["calls"][-1] = {"status": "error", "input_tokens": None, "output_tokens": None}
             result.update(cost_usd=None, cost_known=False)
             progress(result)
@@ -231,13 +230,13 @@ def investigate(question: str, settings: AnalystSettings, tools: EvidenceTools,
         if not isinstance(data, dict):
             result["calls"][-1] = {"status": "error", "input_tokens": None, "output_tokens": None}
             result.update(cost_usd=None, cost_known=False)
-            state, error = "failed", "Analyst gateway returned an invalid response"
+            state, error = "failed", "Analyst model returned an invalid response"
             progress(result)
             break
         usage = data.get("usage", {}) or {}
         if not isinstance(usage, dict):
             usage = {}
-        input_tokens, output_tokens = usage_tokens(settings.provider, usage)
+        input_tokens, output_tokens = providers.usage_tokens(settings.provider, usage)
         known = input_tokens is not None and output_tokens is not None
         amount: Decimal | None = None
         if input_tokens is not None and output_tokens is not None:

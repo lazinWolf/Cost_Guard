@@ -1,7 +1,7 @@
 name: Kubernetes deploy test
 
 # Validates the manifests against the Kubernetes schemas, then deploys CostGuard to a throwaway
-# kind cluster (k8s/overlays/kind: app, runner, Postgres, Bifrost + mock provider, OpenTelemetry
+# kind cluster (k8s/overlays/kind: app, runner, Postgres, OpenTelemetry
 # Collector, Jaeger) and smoke-tests it: readiness, a demo comparison executed by the in-cluster
 # runner, the gate verdict, and the app's traces arriving in Jaeger through the Collector.
 on:
@@ -58,6 +58,6 @@ jobs:
         run: |
           kubectl -n costguard get pods -o wide || true
           kubectl -n costguard get events --sort-by=.lastTimestamp | tail -40 || true
-          for d in costguard-api costguard-runner otel-collector jaeger bifrost; do
+          for d in costguard-api costguard-runner otel-collector jaeger; do
             echo "::group::logs $d"; kubectl -n costguard logs "deployment/$d" --all-containers --tail=100 || true; echo "::endgroup::"
           done

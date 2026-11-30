@@ -41,8 +41,8 @@ saved = call("/api/v1/comparisons", {"baseline_id": states[0]["artifact_id"], "c
                                      "pricing": demo["pricing"], "policy": demo["policy"]})
 status = saved.get("status") or saved.get("report", {}).get("status")
 if status != "fail":
-    sys.exit(f"FAIL: demo comparison status {status!r}, expected 'fail' (cost +240% vs a 10% limit)")
-print(f"ok   demo jobs run by the in-cluster runner through Bifrost; gate verdict: {status}")
+    sys.exit(f"FAIL: demo comparison status {status!r}, expected 'fail' (cost +57% vs a 10% limit)")
+print(f"ok   demo jobs run by the in-cluster runner on the offline simulator; gate verdict: {status}")
 PY
 
 for _ in $(seq 30); do

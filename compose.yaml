@@ -1,5 +1,16 @@
 name: costguard
 
+# Model providers are called directly by the app and the runner (costguard/providers.py). Each is
+# enabled by its setting in .env; unset ones stay unavailable. The offline simulator always works.
+x-providers: &providers
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GROQ_API_KEY: ${GROQ_API_KEY:-}
+  OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+  GATEWAY_URL: ${GATEWAY_URL:-}
+  GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -23,9 +34,7 @@ services:
     command: ["sh", "-c", "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000"]
     environment:
       DATABASE_URL: postgresql+psycopg://costguard:${POSTGRES_PASSWORD:-costguard-local}@postgres:5432/costguard
-      GATEWAY_URL: http://bifrost:8080
-      BIFROST_PUBLIC_URL: http://localhost:8080
-      BIFROST_VIRTUAL_KEY: ${BIFROST_VIRTUAL_KEY:-}
+      <<: *providers
       COSTGUARD_DEMO: ${COSTGUARD_DEMO:-0}
       # Traces go to the Collector (profiles demo/otel); unset to disable the push.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT-http://otel-collector:4318}
@@ -46,24 +55,12 @@ services:
     command: ["python", "-m", "costguard.runner"]
     environment:
       DATABASE_URL: postgresql+psycopg://costguard:${POSTGRES_PASSWORD:-costguard-local}@postgres:5432/costguard
-      GATEWAY_URL: http://bifrost:8080
-      BIFROST_VIRTUAL_KEY: ${BIFROST_VIRTUAL_KEY:-}
+      <<: *providers
     depends_on:
       app:
         condition: service_healthy
 
-  bifrost:
-    image: maximhq/bifrost:v2.2.3
-    profiles: ["gateway", "demo", "local"]
-    environment:
-      APP_HOST: 0.0.0.0
-      BIFROST_ENCRYPTION_KEY: ${BIFROST_ENCRYPTION_KEY:-local-only-change-this-key-before-adding-secrets}
-      BIFROST_SETUP_TOKEN: ${BIFROST_SETUP_TOKEN:-costguard-local-setup-change-me}
-    volumes:
-      - bifrost_data:/app/data
-    ports:
-      - "127.0.0.1:8080:8080"
-
+  # Local models: set OLLAMA_BASE_URL=http://ollama:11434 in .env and start with --profile local.
   ollama:
     image: ollama/ollama:0.34.1
     profiles: ["local"]
@@ -71,11 +68,6 @@ services:
       - ollama_data:/root/.ollama
     ports:
       - "127.0.0.1:11434:11434"
-
-  mock-provider:
-    image: costguard:prototype
-    command: ["uvicorn", "demo.mock_provider:app", "--host", "0.0.0.0", "--port", "9000"]
-    profiles: ["demo"]
 
   # OpenTelemetry: app -> Collector (OTLP/HTTP) -> Jaeger. Same pipeline as Kubernetes.
   otel-collector:
@@ -95,5 +87,4 @@ services:
 
 volumes:
   postgres_data:
-  bifrost_data:
   ollama_data:

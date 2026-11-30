@@ -17,7 +17,7 @@ class ConfiguredProviderTests(unittest.TestCase):
     def test_nothing_configured_offers_only_the_simulator(self):
         with patch.dict(os.environ, CLEAR):
             self.assertEqual(LLMClient.configured_providers(), ["simulator"])
-            self.assertEqual(json.loads(web._example_spec())["provider"], "costguard-mock")
+            self.assertEqual(json.loads(web._example_spec())["provider"], "simulator")
 
     def test_gke_shape_offers_vertex_and_prefills_it(self):
         with patch.dict(os.environ, {**CLEAR, "VERTEX_PROJECT": "costguard-13c409"}):
