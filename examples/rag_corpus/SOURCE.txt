@@ -1,0 +1,7 @@
+The RAG workload's document corpus (what `costguard measure` and demo_rag.py retrieve from).
+
+A frozen snapshot of README.md, VISION.md, costguard/economics.py and costguard/investigation.py
+taken at commit 31b5692. It is fixed on purpose: the PR gate should move only when the workload
+(costguard.workload.json) or this corpus changes, not when unrelated code or docs are edited.
+To refresh it, copy the files here deliberately and re-measure (python demo_rag.py), since the
+research paper's case-study figures are measured on this corpus.

@@ -19,7 +19,7 @@ from costguard.economics import ComparisonDetails, compare_artifacts
 from costguard.execution import ExecutionArtifact
 from costguard.hook import ArtifactRecorder, CaseRecorder
 from costguard.llm import LLMClient, LLMMessage, default_llm_client
-from costguard.models import ComparisonPolicy, PricingCatalog
+from costguard.models import ComparisonPolicy, ModelPrice, PricingCatalog
 from costguard.observability import tracer
 
 
@@ -73,7 +73,10 @@ DEFAULT_SYSTEM_PROMPT = ("You are CostGuard's technical assistant. Answer accura
 class CostGuardRAGBot:
     """Answers questions about CostGuard using retrieved project documents."""
 
-    DOCUMENTS = ("README.md", "VISION.md", "costguard/economics.py", "costguard/investigation.py")
+    # A frozen snapshot (see examples/rag_corpus/SOURCE.txt), so the measured workload changes only
+    # when the corpus or costguard.workload.json changes, not with every edit to the live files.
+    DOCUMENTS = ("examples/rag_corpus/README.md", "examples/rag_corpus/VISION.md",
+                 "examples/rag_corpus/economics.py", "examples/rag_corpus/investigation.py")
 
     def __init__(self, repo_root: Path | None = None, client: LLMClient | None = None):
         self.retriever = LocalSemanticRetriever()
@@ -81,8 +84,8 @@ class CostGuardRAGBot:
         self.client = client or default_llm_client
         for relative in self.DOCUMENTS:
             path = self.repo_root / relative
-            if path.exists():
-                self.retriever.add_document(Path(relative).name, path.read_text(encoding="utf-8", errors="ignore"))
+            # A missing document would silently change the workload; fail instead.
+            self.retriever.add_document(Path(relative).name, path.read_text(encoding="utf-8"))
 
     def ask(self, question: str, top_k: int = 2, recorder: Optional[CaseRecorder] = None,
             system_prompt: str = DEFAULT_SYSTEM_PROMPT, **llm_options) -> Dict[str, Any]:
@@ -160,8 +163,8 @@ def score_case(evaluator: str, result: Dict[str, Any], expected_source: str, fac
 RAG_PRICING = PricingCatalog(
     version="illustrative-simulator-2026",
     source="illustrative: offline simulator priced like a small hosted model",
-    entries=[{"provider": "simulator", "model": "offline-simulator",
-              "input_per_million_usd": Decimal("0.15"), "output_per_million_usd": Decimal("0.60")}],
+    entries=[ModelPrice(provider="simulator", model="offline-simulator",
+                        input_per_million_usd=Decimal("0.15"), output_per_million_usd=Decimal("0.60"))],
 )
 RAG_POLICY = ComparisonPolicy(max_ecso_increase_percent=Decimal("20"), max_cost_increase_percent=Decimal("25"))
 
