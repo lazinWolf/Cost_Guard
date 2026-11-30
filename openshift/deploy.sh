@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Build CostGuard on OpenShift and apply the shared Kubernetes manifests. Untested on a live
-# cluster; every step fails loudly. Replace k8s/secret.yaml placeholders before running.
+# cluster; every step fails loudly. Replace k8s/base/secret.yaml placeholders before running.
 set -euo pipefail
 
 PROJECT="${OPENSHIFT_PROJECT:-costguard-devops}"
 cd "$(dirname "$0")/.."
 
-if grep -q "change-me" k8s/secret.yaml && [ "${ALLOW_PLACEHOLDER_SECRET:-0}" != "1" ]; then
-  echo "k8s/secret.yaml still has placeholder credentials; edit it or set ALLOW_PLACEHOLDER_SECRET=1." >&2
+if grep -q "change-me" k8s/base/secret.yaml && [ "${ALLOW_PLACEHOLDER_SECRET:-0}" != "1" ]; then
+  echo "k8s/base/secret.yaml still has placeholder credentials; edit it or set ALLOW_PLACEHOLDER_SECRET=1." >&2
   exit 1
 fi
 
@@ -23,11 +23,11 @@ git archive HEAD | tar -x -C "$src"
 oc start-build costguard-build -n "$PROJECT" --from-dir="$src" --follow --wait
 
 echo "[*] Application manifests"
-oc apply -n "$PROJECT" -k k8s
+oc apply -n "$PROJECT" -k k8s/base
 oc apply -n "$PROJECT" -f openshift/route.yaml
 
 echo "[*] Waiting for rollouts"
-for deployment in postgres costguard-api costguard-runner otel-collector; do
+for deployment in postgres costguard-api costguard-runner otel-collector jaeger; do
   oc rollout status -n "$PROJECT" "deployment/$deployment" --timeout=300s
 done
 
