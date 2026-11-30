@@ -70,11 +70,16 @@ async def otel_tracing_middleware(request: Request, call_next):
     # Join the caller's distributed trace when a valid W3C traceparent is forwarded.
     trace_id, parent_id = extract_w3c_trace_context(dict(request.headers))
     with tracer.start_trace(f"{request.method} {request.url.path}", trace_id=trace_id,
-                            remote_parent_span_id=parent_id):
+                            remote_parent_span_id=parent_id) as trace:
         with tracer.start_span(f"{request.method} {request.url.path}", kind="server") as span:
             span.set_attribute("http.request.method", request.method)
             span.set_attribute("url.path", request.url.path)
             response = await call_next(request)
+            # Name by route template (OTel HTTP convention), not the raw path with its IDs.
+            route = getattr(request.scope.get("route"), "path", None)
+            if route:
+                span.set_attribute("http.route", route)
+                span.name = trace.name = f"{request.method} {route}"
             span.set_attribute("http.response.status_code", response.status_code)
             if response.status_code >= 500:
                 span.status = "error"

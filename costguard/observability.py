@@ -9,11 +9,12 @@ import contextvars
 import hashlib
 import math
 import os
+import queue
 import threading
 import time
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, TypeGuard
 from uuid import uuid4
 
 # Context variables for automatic span hierarchy propagation
@@ -22,6 +23,12 @@ _CURRENT_SPAN: contextvars.ContextVar[Optional[Span]] = contextvars.ContextVar("
 # Parent span id received from an upstream service (W3C traceparent), used for the root span.
 _REMOTE_PARENT: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("_REMOTE_PARENT", default=None)
 
+
+
+# One background exporter batches finished traces to OTLP/HTTP.
+EXPORT_QUEUE_SIZE = 2048
+EXPORT_BATCH_SIZE = 64
+EXPORT_BATCH_SECONDS = 1.0
 
 @dataclass
 class SpanEvent:
@@ -120,8 +127,8 @@ class Trace:
 _HEX = set("0123456789abcdef")
 
 
-def _valid_hex_id(value: Optional[str], length: int) -> bool:
-    return bool(value) and len(value) == length and set(value) <= _HEX and set(value) != {"0"}
+def _valid_hex_id(value: Optional[str], length: int) -> TypeGuard[str]:
+    return value is not None and len(value) == length and set(value) <= _HEX and set(value) != {"0"}
 
 
 def _hex_id(value: str, length: int) -> str:
@@ -143,7 +150,7 @@ class TraceContext:
         self.remote_parent_span_id = (
             remote_parent_span_id if _valid_hex_id(remote_parent_span_id, 16) else None
         )
-        self.token = None
+        self.token: Optional[contextvars.Token] = None
 
     def __enter__(self) -> Trace:
         self.token = _CURRENT_TRACE.set(self.trace)
@@ -173,7 +180,8 @@ class SpanContext:
         self.kind = kind
         self.attributes = attributes or {}
         self.span: Optional[Span] = None
-        self.token = None
+        self.token: Optional[contextvars.Token] = None
+        self._temp_trace_ctx: Optional[TraceContext] = None
 
     def __enter__(self) -> Span:
         current_trace = _CURRENT_TRACE.get()
@@ -228,6 +236,7 @@ def _percentile(sorted_values: List[float], q: float) -> Optional[float]:
 
 
 def _otel_attribute(key: str, value: Any) -> Dict[str, Any]:
+    typed: Dict[str, Any]
     if isinstance(value, bool):
         typed = {"boolValue": value}
     elif isinstance(value, int):
@@ -245,6 +254,10 @@ class ObservabilityTracer:
     def __init__(self, max_traces: int = 500, seed_demo: Optional[bool] = None):
         self._traces: List[Trace] = []
         self._lock = threading.Lock()
+        self._export_queue: "queue.Queue[Trace]" = queue.Queue(maxsize=EXPORT_QUEUE_SIZE)
+        self._export_lock = threading.Lock()
+        self._export_thread: Optional[threading.Thread] = None
+        self.export_stats = {"exported": 0, "failed": 0, "dropped": 0}
         self.max_traces = max_traces
         self._cached_metrics: Optional[Dict[str, Any]] = None
         if seed_demo is None:
@@ -272,7 +285,33 @@ class ObservabilityTracer:
                 self._traces.pop(0)
             self._cached_metrics = None
         if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
-            threading.Thread(target=self.export_to_otlp, kwargs={"traces": [trace]}, daemon=True).start()
+            self._enqueue_export(trace)
+
+    def _enqueue_export(self, trace: Trace):
+        """Hand a finished trace to one background exporter; drop (and count) when the queue is full."""
+        with self._export_lock:
+            if self._export_thread is None or not self._export_thread.is_alive():
+                self._export_thread = threading.Thread(target=self._export_loop, name="otlp-exporter", daemon=True)
+                self._export_thread.start()
+        try:
+            self._export_queue.put_nowait(trace)
+        except queue.Full:
+            self.export_stats["dropped"] += 1
+
+    def _export_loop(self):
+        while True:
+            batch = [self._export_queue.get()]
+            deadline = time.monotonic() + EXPORT_BATCH_SECONDS
+            while len(batch) < EXPORT_BATCH_SIZE:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    batch.append(self._export_queue.get(timeout=remaining))
+                except queue.Empty:
+                    break
+            key = "exported" if self.export_to_otlp(traces=batch) else "failed"
+            self.export_stats[key] += len(batch)
 
     def list_traces(self, limit: int = 50, status: Optional[str] = None) -> List[Dict[str, Any]]:
         with self._lock:
@@ -291,7 +330,7 @@ class ObservabilityTracer:
     def get_metrics(self) -> Dict[str, Any]:
         with self._lock:
             if self._cached_metrics is not None:
-                return dict(self._cached_metrics)
+                return {**self._cached_metrics, "otlp_export": dict(self.export_stats)}
 
             traces = self._traces
             all_spans = [s for t in traces for s in t.spans]
@@ -346,7 +385,7 @@ class ObservabilityTracer:
                 "total_cost_usd": round(sum(numeric("cost_usd")), 6),
             }
             self._cached_metrics = res
-            return dict(res)
+            return {**res, "otlp_export": dict(self.export_stats)}
 
     def export_otel(self, traces: Optional[List[Trace]] = None) -> Dict[str, Any]:
         """Export traces as OTLP/JSON (one resource, one instrumentation scope)."""

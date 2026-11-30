@@ -5,6 +5,8 @@ Unit and Integration Tests for:
 3. Economics of Successful Outcomes (ECSO, Wasted Spend, Policy Gating)
 """
 
+import threading
+import time
 import unittest
 from decimal import Decimal
 from unittest.mock import patch
@@ -13,9 +15,9 @@ import httpx
 
 from costguard.analysis import compare_workloads
 from costguard.hook import ArtifactRecorder
-from costguard.llm import LLMClient, LLMError, LLMMessage, default_llm_client
+from costguard.llm import LLMClient, LLMError, LLMMessage
 from costguard.models import ComparisonPolicy, ComparisonRequest, Workload, WorkloadRun, ModelCall, PricingCatalog, ModelPrice
-from costguard.observability import ObservabilityTracer, extract_w3c_trace_context, tracer
+from costguard.observability import ObservabilityTracer, extract_w3c_trace_context
 from costguard.rag_qa import CostGuardRAGBot
 
 
@@ -153,7 +155,7 @@ class ObservabilityTests(unittest.TestCase):
         self.assertGreater(trace.latency_ms, 0)
 
     def test_metrics_collector_aggregates_telemetry(self):
-        with self.tracer.start_trace("test_run_1") as t1:
+        with self.tracer.start_trace("test_run_1"):
             with self.tracer.start_span("llm_span_1", kind="llm", attributes={"prompt_tokens": 100, "completion_tokens": 50, "ttft_ms": 20.0}):
                 pass
 
@@ -200,6 +202,28 @@ class ObservabilityTests(unittest.TestCase):
         metrics = tracer_.get_metrics()
         self.assertEqual(metrics["tokens_per_second"], 60.0)
         self.assertEqual(metrics["avg_ttft_ms"], 7000.0)
+
+    def test_otlp_push_batches_on_one_thread(self):
+        tracer_ = ObservabilityTracer(seed_demo=False)
+        batches, threads = [], set()
+
+        def fake_export(endpoint=None, traces=None):
+            batches.append(len(traces))
+            threads.add(threading.current_thread().name)
+            return True
+
+        with patch.dict("os.environ", {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4318"}), \
+                patch.object(tracer_, "export_to_otlp", side_effect=fake_export):
+            for i in range(20):
+                with tracer_.start_trace(f"t{i}"):
+                    pass
+            deadline = time.time() + 5
+            while sum(batches) < 20 and time.time() < deadline:
+                time.sleep(0.05)
+        self.assertEqual(sum(batches), 20)
+        self.assertLess(len(batches), 20)          # batched, not one request per trace
+        self.assertEqual(threads, {"otlp-exporter"})
+        self.assertEqual(tracer_.get_metrics()["otlp_export"]["exported"], 20)
 
     def test_percentiles_use_nearest_rank(self):
         tracer_ = ObservabilityTracer(seed_demo=False)

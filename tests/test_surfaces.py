@@ -67,6 +67,13 @@ class OfflineSurfaceTests(unittest.TestCase):
         # With the circuit breaker open (setUp), routes fail fast with the same status.
         self.assertEqual(self.client.get("/api/v1/artifacts").status_code, 503)
 
+    def test_server_spans_are_named_by_route_template(self):
+        from costguard.observability import tracer
+        self.client.get("/reports/report-123")
+        trace = tracer.list_traces(limit=1)[0]
+        self.assertEqual(trace["name"], "GET /reports/{report_id}")
+        self.assertEqual(trace["spans"][0]["attributes"]["http.route"], "/reports/{report_id}")
+
 
 class InputHardeningTests(unittest.TestCase):
     def setUp(self):
