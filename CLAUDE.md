@@ -31,6 +31,7 @@ alembic upgrade head
 # CLI (same engine as the API)
 python -m costguard gate --baseline B.json --candidate C.json --pricing P.json --policy POL.json
 python -m costguard measure --output run.json      # runs costguard.workload.json (what CI gates)
+python -m costguard execute SPEC.json --output run.json   # run a spec here, no DB/runner
 # also: import | run [--wait] | baseline | report | scenario
 python simulate_pr_bot.py                          # the PR gate, locally
 ```
@@ -58,7 +59,7 @@ Local dev (no full stack): a `.venv` exists; run Postgres alone with `docker com
 ## Other pieces
 
 - `demo_rag.py`, `demo_eval.py`, `simulate_pr_bot.py`: standalone demo scripts (all figures computed at run time).
-- `examples/`: sample comparison request and experiment specs (`validate.sh` asserts `examples/comparison.json` yields policy `fail`).
+- `examples/`: sample comparison request and experiment specs (`validate.sh` asserts `examples/comparison.json` yields policy `fail`). `examples/support_suite/` is the realistic suite (Vertex, `expected_facts` scoring) with measured artifacts that must gate `fail` (`tests/test_support_suite.py`).
 - CI: `.github/workflows/ci.yaml` (Compose build → unit tests → e2e → validate.sh); `pr-gate.yml` measures `costguard.workload.json` at the base commit and PR head and gates them with `examples/policy.json`/`pricing.json` from the base; `deploy.yaml` validates the rendered manifests with kubeconform and deploys `k8s/overlays/kind` to a kind cluster via `scripts/kind-up.sh` (smoke test: readiness, demo comparison, gate verdict, traces in Jaeger); `cd.yaml` builds to Artifact Registry and deploys to GKE on push to `main` (config in repo variables, auth via Workload Identity Federation); `ci.yaml` also runs ruff and mypy (config in `pyproject.toml`, tools in `requirements-dev.txt`).
 - The RAG workload retrieves from a frozen corpus in `examples/rag_corpus/` (snapshot of README, VISION, economics.py, investigation.py; see its SOURCE.txt). Editing the live files does not change the measured workload; refreshing the corpus does, and shifts the paper's §5.1 figures.
 - Tests that construct `ObservabilityTracer` should pass `seed_demo=False` (CI sets `COSTGUARD_DEMO=1`).

@@ -1,0 +1,609 @@
+{
+  "schema_version": 1,
+  "artifact_id": "13d0c559-a86e-46ea-8a39-cbb5915e970d",
+  "suite_id": "support-bot",
+  "name": "flash-lite",
+  "configuration": {
+    "kind": "prompt",
+    "provider": "vertex",
+    "model": "gemini-3.5-flash-lite",
+    "system_prompt": "You are the support assistant for Fernhill Notes, a fictional note-taking app. Answer only from the\nknowledge base below. Be brief: one to three sentences. If the answer is not in the knowledge base,\nsay you don't know and suggest contacting support@fernhill.example.\n\nKNOWLEDGE BASE\nPlans: Free ($0, 2 GB storage, 3 devices). Plus ($6 per month or $60 per year, 50 GB, unlimited devices).\nTeam ($12 per user per month, minimum 3 users, 200 GB per user, admin console, SSO via SAML).\nTrials: Plus and Team have a 14-day free trial; no card is needed for the trial.\nRefunds: annual plans can be refunded in full within 30 days of purchase; monthly plans are not refunded\nbut can be cancelled any time and stay active until the end of the billing period.\nCancelling: Settings > Billing > Cancel plan. After cancelling, data is kept for 90 days, then deleted.\nDowngrading to Free when over 2 GB: notes stay readable but new uploads are blocked until under 2 GB.\nExport: Settings > Data > Export gives a ZIP of Markdown files plus attachments; exports are emailed\nwithin 24 hours.\nDeleted notes go to Trash and are kept for 30 days before permanent deletion.\nAttachments: maximum 250 MB per file on Plus and Team, 25 MB on Free.\nOffline: the desktop and mobile apps work offline and sync when reconnected; the web app needs a connection.\nSharing: notes can be shared by link with view or edit access; link sharing can be disabled by Team admins.\nSecurity: data is encrypted in transit (TLS 1.3) and at rest (AES-256). Two-factor authentication supports\nauthenticator apps and hardware keys, not SMS.\nPassword reset: use \"Forgot password\" on the sign-in page; the reset link expires after 1 hour.\nStudent discount: 50% off Plus with a valid school email, renewed every year.\nSupport hours: Monday to Friday, 9:00 to 18:00 UTC; Team plans get a 4-hour first response, others 1 business day.\nPlatforms: Windows 10 or later, macOS 13 or later, iOS 16 or later, Android 10 or later, and the web.",
+    "limits": "{\"timeout_seconds\":120,\"max_output_tokens\":1024,\"max_attempts\":1,\"max_tool_calls\":2,\"max_steps\":4,\"stop_after_usd\":null}"
+  },
+  "pricing": {
+    "version": "vertex-global-2026-11-30",
+    "source": "https://cloud.google.com/vertex-ai/generative-ai/pricing (Standard, pay-as-you-go, `global` location, text/image/video/audio input and text output including reasoning; read 2026-11-30). Regional locations such as asia-south1 list 10% more (3.5 Flash-Lite $0.33 / $2.75). Gemini 3.8 Flash is the list price that applies from 2027-01-01; until 2026-12-31 the page shows promotional pricing of $0.75 / $3.75 as 50% credits back, which this catalog does not assume.",
+    "entries": [
+      {
+        "provider": "vertex",
+        "model": "gemini-3.5-flash-lite",
+        "input_per_million_usd": 0.3,
+        "output_per_million_usd": 2.5
+      },
+      {
+        "provider": "vertex",
+        "model": "gemini-3.8-flash",
+        "input_per_million_usd": 1.5,
+        "output_per_million_usd": 7.5
+      }
+    ]
+  },
+  "cases": [
+    {
+      "case_id": "plus-price",
+      "status": "ok",
+      "latency_ms": 1915.329,
+      "calls": [
+        {
+          "call_id": "17a43ba4-3c0d-455f-8378-cb85b844d96e",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 533,
+          "output_tokens": 33,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 1915.1395,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 1915.1395,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "team-minimum",
+      "status": "ok",
+      "latency_ms": 1239.7935,
+      "calls": [
+        {
+          "call_id": "b9faab69-e556-4026-b15d-3b444e9e5325",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 538,
+          "output_tokens": 27,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 1239.6171,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 1239.6171,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "free-storage",
+      "status": "ok",
+      "latency_ms": 869.9267,
+      "calls": [
+        {
+          "call_id": "0b1c594c-9b0e-4bd2-8702-cfbece3416f1",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 536,
+          "output_tokens": 12,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 869.8271,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 869.8271,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "trial-card",
+      "status": "ok",
+      "latency_ms": 905.3306,
+      "calls": [
+        {
+          "call_id": "674a0539-a7d1-493b-9283-ec0ede1a0b16",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 544,
+          "output_tokens": 24,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 905.2081,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 905.2081,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "refund-annual",
+      "status": "ok",
+      "latency_ms": 930.7401,
+      "calls": [
+        {
+          "call_id": "eff24d92-63e7-403b-bb00-a1f7163d2547",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 547,
+          "output_tokens": 32,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 930.6283,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 930.6283,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "refund-monthly",
+      "status": "ok",
+      "latency_ms": 905.434,
+      "calls": [
+        {
+          "call_id": "dca01bd2-16af-4838-ac42-58207f3c0c0d",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 537,
+          "output_tokens": 27,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 905.3352,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 905.3352,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "cancel-data",
+      "status": "ok",
+      "latency_ms": 1260.91,
+      "calls": [
+        {
+          "call_id": "c3df6328-df5f-4f7f-af6d-933494c2ae37",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 537,
+          "output_tokens": 18,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 1260.8297,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 1260.8297,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "downgrade-over-limit",
+      "status": "ok",
+      "latency_ms": 1064.134,
+      "calls": [
+        {
+          "call_id": "1b198f88-106a-4c41-9eee-663c40efd525",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 544,
+          "output_tokens": 35,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 1064.0465,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 1064.0465,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "export-format",
+      "status": "ok",
+      "latency_ms": 1062.7598,
+      "calls": [
+        {
+          "call_id": "2f038e03-b5e1-42ec-9767-1dc8dcb37c21",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 540,
+          "output_tokens": 44,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 1062.6537,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 1062.6537,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "trash-retention",
+      "status": "ok",
+      "latency_ms": 1271.9771,
+      "calls": [
+        {
+          "call_id": "841becef-1251-46b5-bef9-902fae0fd2a2",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 542,
+          "output_tokens": 29,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 1271.8648,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 1271.8648,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "attachment-limit",
+      "status": "ok",
+      "latency_ms": 1301.9345,
+      "calls": [
+        {
+          "call_id": "94cb5a22-3b5f-4103-b9b0-aec93c9d7f2e",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 539,
+          "output_tokens": 17,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 1301.818,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 1301.818,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "offline-web",
+      "status": "ok",
+      "latency_ms": 1011.1126,
+      "calls": [
+        {
+          "call_id": "132f0779-1d3e-44ca-8568-bde3c7bc506e",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 536,
+          "output_tokens": 24,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 1011.0002,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 1011.0002,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "2fa-sms",
+      "status": "ok",
+      "latency_ms": 1323.2957,
+      "calls": [
+        {
+          "call_id": "b1593150-4159-48c9-9325-e1339d113464",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 538,
+          "output_tokens": 34,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 1323.2055,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 1323.2055,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "reset-expiry",
+      "status": "ok",
+      "latency_ms": 859.3425,
+      "calls": [
+        {
+          "call_id": "d3dcef3b-44d1-4832-8dde-7a9b8435027a",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 538,
+          "output_tokens": 53,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 859.256,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 859.256,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "student",
+      "status": "ok",
+      "latency_ms": 869.9536,
+      "calls": [
+        {
+          "call_id": "221ad8b5-4055-4dbf-a00d-048894babeff",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 534,
+          "output_tokens": 27,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 869.8454,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 869.8454,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    },
+    {
+      "case_id": "unknown-linux",
+      "status": "ok",
+      "latency_ms": 1141.0063,
+      "calls": [
+        {
+          "call_id": "76b7a2d6-0864-4838-a398-ddf427d5b5e0",
+          "step_id": "model-1",
+          "provider": "vertex",
+          "model": "gemini-3.5-flash-lite",
+          "input_tokens": 534,
+          "output_tokens": 23,
+          "usage_source": "provider",
+          "status": "ok",
+          "latency_ms": 1140.8883,
+          "attempt": 1,
+          "operation": "chat",
+          "tags": {}
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "model-1",
+          "parent_step_id": null,
+          "kind": "model",
+          "name": "gemini-3.5-flash-lite",
+          "status": "ok",
+          "latency_ms": 1140.8883,
+          "tags": {}
+        }
+      ],
+      "charges": [],
+      "quality_score": 1.0,
+      "evaluator": "facts:v1",
+      "error": null
+    }
+  ]
+}

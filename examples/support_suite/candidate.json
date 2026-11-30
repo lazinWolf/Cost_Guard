@@ -1,0 +1,276 @@
+{
+ "suite_id": "support-bot",
+ "name": "flash-upgrade",
+ "kind": "prompt",
+ "provider": "vertex",
+ "model": "gemini-3.8-flash",
+ "system_prompt": "You are the support assistant for Fernhill Notes, a fictional note-taking app. Answer only from the\nknowledge base below. Be brief: one to three sentences. If the answer is not in the knowledge base,\nsay you don't know and suggest contacting support@fernhill.example.\n\nKNOWLEDGE BASE\nPlans: Free ($0, 2 GB storage, 3 devices). Plus ($6 per month or $60 per year, 50 GB, unlimited devices).\nTeam ($12 per user per month, minimum 3 users, 200 GB per user, admin console, SSO via SAML).\nTrials: Plus and Team have a 14-day free trial; no card is needed for the trial.\nRefunds: annual plans can be refunded in full within 30 days of purchase; monthly plans are not refunded\nbut can be cancelled any time and stay active until the end of the billing period.\nCancelling: Settings > Billing > Cancel plan. After cancelling, data is kept for 90 days, then deleted.\nDowngrading to Free when over 2 GB: notes stay readable but new uploads are blocked until under 2 GB.\nExport: Settings > Data > Export gives a ZIP of Markdown files plus attachments; exports are emailed\nwithin 24 hours.\nDeleted notes go to Trash and are kept for 30 days before permanent deletion.\nAttachments: maximum 250 MB per file on Plus and Team, 25 MB on Free.\nOffline: the desktop and mobile apps work offline and sync when reconnected; the web app needs a connection.\nSharing: notes can be shared by link with view or edit access; link sharing can be disabled by Team admins.\nSecurity: data is encrypted in transit (TLS 1.3) and at rest (AES-256). Two-factor authentication supports\nauthenticator apps and hardware keys, not SMS.\nPassword reset: use \"Forgot password\" on the sign-in page; the reset link expires after 1 hour.\nStudent discount: 50% off Plus with a valid school email, renewed every year.\nSupport hours: Monday to Friday, 9:00 to 18:00 UTC; Team plans get a 4-hour first response, others 1 business day.\nPlatforms: Windows 10 or later, macOS 13 or later, iOS 16 or later, Android 10 or later, and the web.",
+ "cases": [
+  {
+   "case_id": "plus-price",
+   "prompt": "How much does Plus cost?",
+   "expected_facts": [
+    [
+     "$6",
+     "6 dollars",
+     "6 usd"
+    ],
+    [
+     "$60",
+     "60 dollars",
+     "60 usd"
+    ]
+   ]
+  },
+  {
+   "case_id": "team-minimum",
+   "prompt": "Can I buy the Team plan for just two people?",
+   "expected_facts": [
+    [
+     "3 users",
+     "three users",
+     "minimum of 3",
+     "minimum of three",
+     "at least 3",
+     "at least three"
+    ]
+   ]
+  },
+  {
+   "case_id": "free-storage",
+   "prompt": "How much storage do I get for free?",
+   "expected_facts": [
+    [
+     "2 gb",
+     "2gb"
+    ]
+   ]
+  },
+  {
+   "case_id": "trial-card",
+   "prompt": "Do I need a credit card to start a trial, and how long is it?",
+   "expected_facts": [
+    [
+     "14-day",
+     "14 days",
+     "14 day"
+    ],
+    [
+     "no card",
+     "not need",
+     "don't need",
+     "do not need",
+     "isn't required",
+     "not required",
+     "no credit card"
+    ]
+   ]
+  },
+  {
+   "case_id": "refund-annual",
+   "prompt": "I paid for a yearly Plus plan 10 days ago. Can I get my money back?",
+   "expected_facts": [
+    [
+     "30 days"
+    ],
+    [
+     "full refund",
+     "refunded in full",
+     "in full",
+     "full amount"
+    ]
+   ]
+  },
+  {
+   "case_id": "refund-monthly",
+   "prompt": "Can I get a refund on my monthly plan?",
+   "expected_facts": [
+    [
+     "not refunded",
+     "no refund",
+     "aren't refunded",
+     "are not refunded",
+     "not eligible",
+     "cannot be refunded",
+     "can't be refunded",
+     "non-refundable",
+     "not refundable"
+    ],
+    [
+     "end of the billing period",
+     "end of your billing period",
+     "end of the current billing period"
+    ]
+   ]
+  },
+  {
+   "case_id": "cancel-data",
+   "prompt": "If I cancel, what happens to my notes?",
+   "expected_facts": [
+    [
+     "90 days"
+    ],
+    [
+     "deleted"
+    ]
+   ]
+  },
+  {
+   "case_id": "downgrade-over-limit",
+   "prompt": "I have 5 GB of notes and want to switch to Free. What happens?",
+   "expected_facts": [
+    [
+     "readable",
+     "read-only",
+     "still read",
+     "still be read",
+     "still view",
+     "still access"
+    ],
+    [
+     "upload"
+    ],
+    [
+     "2 gb",
+     "2gb"
+    ]
+   ]
+  },
+  {
+   "case_id": "export-format",
+   "prompt": "How do I export all my notes, and in what format?",
+   "expected_facts": [
+    [
+     "markdown"
+    ],
+    [
+     "zip"
+    ],
+    [
+     "24 hours"
+    ]
+   ]
+  },
+  {
+   "case_id": "trash-retention",
+   "prompt": "I deleted a note last week by accident. Can I get it back?",
+   "expected_facts": [
+    [
+     "trash"
+    ],
+    [
+     "30 days"
+    ]
+   ]
+  },
+  {
+   "case_id": "attachment-limit",
+   "prompt": "What's the biggest file I can attach on Plus?",
+   "expected_facts": [
+    [
+     "250 mb",
+     "250mb"
+    ]
+   ]
+  },
+  {
+   "case_id": "offline-web",
+   "prompt": "Does Fernhill work offline in the browser?",
+   "expected_facts": [
+    [
+     "web app",
+     "browser"
+    ],
+    [
+     "connection",
+     "online",
+     "internet",
+     "not work offline",
+     "doesn't work offline",
+     "does not work offline"
+    ]
+   ]
+  },
+  {
+   "case_id": "2fa-sms",
+   "prompt": "Can I use SMS codes for two-factor authentication?",
+   "expected_facts": [
+    [
+     "authenticator"
+    ],
+    [
+     "hardware key",
+     "security key"
+    ]
+   ]
+  },
+  {
+   "case_id": "reset-expiry",
+   "prompt": "My password reset link isn't working. Why?",
+   "expected_facts": [
+    [
+     "1 hour",
+     "one hour",
+     "60 minutes"
+    ]
+   ]
+  },
+  {
+   "case_id": "student",
+   "prompt": "Is there a discount for students?",
+   "expected_facts": [
+    [
+     "50%",
+     "50 percent",
+     "half"
+    ],
+    [
+     "school email"
+    ]
+   ]
+  },
+  {
+   "case_id": "unknown-linux",
+   "prompt": "Is there a Linux desktop app?",
+   "expected_facts": [
+    [
+     "don't know",
+     "do not know",
+     "not sure",
+     "not listed",
+     "no information",
+     "isn't mentioned",
+     "not mentioned"
+    ],
+    [
+     "support@fernhill.example"
+    ]
+   ]
+  }
+ ],
+ "pricing": {
+  "version": "vertex-global-2026-11-30",
+  "source": "https://cloud.google.com/vertex-ai/generative-ai/pricing (Standard, pay-as-you-go, `global` location, text/image/video/audio input and text output including reasoning; read 2026-11-30). Regional locations such as asia-south1 list 10% more (3.5 Flash-Lite $0.33 / $2.75). Gemini 3.8 Flash is the list price that applies from 2027-01-01; until 2026-12-31 the page shows promotional pricing of $0.75 / $3.75 as 50% credits back, which this catalog does not assume.",
+  "entries": [
+   {
+    "provider": "vertex",
+    "model": "gemini-3.5-flash-lite",
+    "input_per_million_usd": 0.3,
+    "output_per_million_usd": 2.5
+   },
+   {
+    "provider": "vertex",
+    "model": "gemini-3.8-flash",
+    "input_per_million_usd": 1.5,
+    "output_per_million_usd": 7.5
+   }
+  ]
+ },
+ "limits": {
+  "timeout_seconds": 120,
+  "max_output_tokens": 1024,
+  "max_attempts": 1,
+  "max_tool_calls": 2,
+  "max_steps": 4
+ }
+}

@@ -71,6 +71,9 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("spec")
     run.add_argument("--wait", action="store_true")
     run.add_argument("--timeout", type=float, default=900, help="seconds to wait with --wait (default 900)")
+    execute = sub.add_parser("execute", help="Run an experiment spec here (no database) and write an artifact")
+    execute.add_argument("spec")
+    execute.add_argument("--output", required=True)
     baseline = sub.add_parser("baseline", help="Promote an existing artifact")
     baseline.add_argument("suite_id")
     baseline.add_argument("artifact_id")
@@ -128,6 +131,14 @@ def main(argv=None) -> int:
                         raise TimeoutError(f"job {job_id} still {job['state']} after {args.timeout:g}s; "
                                            "it stays queued and can be checked later")
                     time.sleep(1)
+        elif args.command == "execute":
+            from .runner import execute_spec
+            spec = ExperimentSpec.model_validate(_read(args.spec))
+            artifact = execute_spec(spec)
+            _write(args.output, artifact.model_dump_json(indent=2))
+            failed = sum(case.status != "ok" for case in artifact.cases)
+            print(json.dumps({"cases": len(artifact.cases), "failed": failed, "output": args.output}))
+            return 0 if failed == 0 and len(artifact.cases) == len(spec.cases) else 2
         elif args.command == "baseline":
             db.set_baseline(args.suite_id, args.artifact_id)
             print(json.dumps({"suite_id": args.suite_id, "artifact_id": args.artifact_id}))

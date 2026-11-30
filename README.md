@@ -92,6 +92,26 @@ provider's reported usage (or marking it missing).
 `python -m costguard run spec.json --wait` or `POST /api/v1/jobs`; the runner executes each case
 through the gateway and saves the artifact.
 
+**Without the queue.** `python -m costguard execute spec.json --output run.json` runs a spec's
+cases from this machine (no database, no runner) and writes the artifact for `gate`.
+
+**A worked example on real models.** `examples/support_suite/` is a 16-question support bot
+for a fictional app, grounded in a knowledge base in the system prompt and scored by the facts
+each answer must state (`expected_facts`, evaluator `facts:v1`). The baseline runs Gemini 3.5
+Flash-Lite and the candidate Gemini 3.8 Flash on Vertex AI; `measured/` holds both runs as
+recorded on 2026-11-30, so the gate reproduces offline:
+
+```bash
+python -m costguard gate --baseline examples/support_suite/measured/baseline.json \
+  --candidate examples/support_suite/measured/candidate.json \
+  --pricing examples/pricing_vertex.json --policy examples/policy.json   # fail
+```
+
+Quality held (16/16 → 15/16; the miss is an answer cut off after reasoning used the token
+budget), but cost per request rose 14× and ECSO 15×: $0.00023 → $0.00356 per successful
+answer, $23 → $334 a month at 100,000 requests. To measure again (about $0.06 on Vertex):
+`VERTEX_PROJECT=<project> python -m costguard execute examples/support_suite/baseline.json --output base.json`.
+
 **This repository's workload.** `python -m costguard measure --output run.json` runs the RAG suite
 configured in `costguard.workload.json`.
 

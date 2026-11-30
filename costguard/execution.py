@@ -110,7 +110,20 @@ class ExecutionLimits(Schema):
 class CaseInput(Schema):
     case_id: str = Field(min_length=1)
     prompt: str = Field(min_length=1)
+    # Scoring (at most one): the exact answer, or facts the answer must state. Each fact lists
+    # accepted spellings; the score is the fraction of facts present (case-insensitive).
     expected_text: str | None = None
+    expected_facts: list[list[str]] | None = None
+
+    @model_validator(mode="after")
+    def one_scoring_rule(self) -> "CaseInput":
+        if self.expected_text is not None and self.expected_facts is not None:
+            raise ValueError("give expected_text or expected_facts, not both")
+        if self.expected_facts is not None and (
+                not self.expected_facts or any(not fact or not all(s.strip() for s in fact)
+                                               for fact in self.expected_facts)):
+            raise ValueError("expected_facts needs at least one fact, each with non-empty spellings")
+        return self
 
 
 class ExperimentSpec(Schema):
