@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block title %}{{job.name or 'Run'}} · CostGuard{% endblock %}
 {% block content %}<h1>{{job.name or 'Run'}}</h1>
-<p class="help">job {{job.id[:8]}}{% if job.created_at %} · started {{job.created_at[:16]|replace('T', ' ')}} UTC{% endif %}</p>
+<p class="help">job {{job.id[:8]}}{% if job.created_at %} · started <time datetime="{{job.created_at}}">{{job.created_at[:16]|replace('T', ' ')}} UTC</time>{% endif %}</p>
 
 <div class="card">
   <h2 style="margin-top:0">What this run does</h2>
@@ -17,7 +17,7 @@
     <p style="margin:0"><span id="state" class="status {{job.state}}">{{job.state}}</span> · <span id="progress">{{job.progress}} / {{job.total}}</span> answered · spent <strong id="spent">$0</strong></p>
     <button id="cancel" class="secondary" onclick="cancelJob()"{% if job.state not in ("queued", "running") %} hidden{% endif %}>Stop after this question</button>
   </div>
-  <div style="height: 10px; background: #e5ece8; border-radius: 5px; overflow: hidden; margin: .7rem 0;"><div id="bar" style="height: 100%; background: #176a50; width: {{ (job.progress / job.total * 100) if job.total else 0 }}%; transition: width .4s;"></div></div>
+  <div class="bar" style="margin: .7rem 0;"><div id="bar" style="width: {{ (job.progress / job.total * 100) if job.total else 0 }}%;"></div></div>
   <div id="now" class="now" hidden></div>
   <p id="error" class="fail"></p>
   <p id="result" class="row"></p>

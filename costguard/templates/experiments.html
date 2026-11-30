@@ -39,8 +39,8 @@
 </div>
 
 <div class="card"><h2>Recent runs</h2>
-{% if jobs %}<table><thead><tr><th>Run</th><th>Model</th><th>Suite</th><th>Progress</th><th>Status</th><th></th></tr></thead><tbody>
-{%- for job in jobs %}<tr><td><a href="/jobs/{{job.id}}">{{job.name or job.id[:8]}}</a></td><td>{{(job.provider ~ '/' ~ job.model) if job.model else ''}}</td><td>{{job.suite_id or ''}}</td><td>{{job.progress}} / {{job.total}}</td><td class="status {{job.state}}">{{job.state}}</td><td>{% if job.artifact_id %}<a href="/artifacts/{{job.artifact_id}}">Answers</a>{% endif %}</td></tr>{% endfor %}
+{% if jobs %}<table><thead><tr><th>Run</th><th>Model</th><th>Suite</th><th>Started</th><th>Progress</th><th>Status</th><th></th></tr></thead><tbody>
+{%- for job in jobs %}<tr><td><a href="/jobs/{{job.id}}">{{job.name or job.id[:8]}}</a></td><td>{{(job.provider ~ '/' ~ job.model) if job.model else ''}}</td><td>{{job.suite_id or ''}}</td><td class="help">{% if job.created_at %}<time datetime="{{job.created_at}}">{{job.created_at[:16]|replace('T', ' ')}} UTC</time>{% endif %}</td><td>{{job.progress}} / {{job.total}}</td><td class="status {{job.state}}">{{job.state}}</td><td>{% if job.artifact_id %}<a href="/artifacts/{{job.artifact_id}}">Answers</a>{% endif %}</td></tr>{% endfor %}
 </tbody></table>{% else %}<p class="muted">No runs yet.</p>{% endif %}</div>
 
 <script>

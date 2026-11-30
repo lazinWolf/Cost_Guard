@@ -14,6 +14,7 @@
 </div>
 {% if not artifacts %}<p class="notice">No runs yet. <a href="/experiments">Run a suite</a> twice (baseline and candidate) to compare them.</p>{% endif %}
 
+<div id="picked" hidden><h2 style="margin-top:1.4rem">What you are comparing</h2><div class="grid" id="picked-sides"></div></div>
 <div id="prices" hidden><h2 style="margin-top:1.4rem">Prices</h2><p class="help">Taken from the two runs. Both sides are costed with these, so the comparison is fair.</p>
 <table><thead><tr><th>Model</th><th>Input / 1M tokens</th><th>Output / 1M tokens</th><th>Price list</th></tr></thead><tbody id="price-rows"></tbody></table>
 <details><summary>Edit prices as JSON</summary><textarea id="pricing" class="code"></textarea></details></div>
@@ -31,7 +32,7 @@
 
 <div class="card"><h2>Saved comparisons</h2>
 {% if reports %}<table><thead><tr><th>Baseline → candidate</th><th>Result</th><th>Saved</th></tr></thead><tbody>
-{%- for r in reports %}<tr><td><a href="/reports/{{r.id}}">{{r.baseline_name or r.baseline_id[:8]}} → {{r.candidate_name or r.candidate_id[:8]}}</a></td><td class="status {{r.status}}">{{r.status}}</td><td class="muted">{{r.created_at[:16]|replace('T', ' ')}}</td></tr>{% endfor %}
+{%- for r in reports %}<tr><td><a href="/reports/{{r.id}}">{{r.baseline_name or r.baseline_id[:8]}} → {{r.candidate_name or r.candidate_id[:8]}}</a></td><td class="status {{r.status}}">{{r.status}}</td><td class="muted"><time datetime="{{r.created_at}}">{{r.created_at[:16]|replace('T', ' ')}} UTC</time></td></tr>{% endfor %}
 </tbody></table>{% else %}<p class="muted">No comparisons yet.</p>{% endif %}</div>
 
 <script>
@@ -41,14 +42,28 @@ function filterCandidates(){const b=$('baseline').selectedOptions[0];const c=$('
   c.options[0].textContent=first?'Choose a run':'No other run of this suite yet';c.value='';}
 function merge(a,b){const entries=[];const seen=new Set();for(const e of [...a.entries,...b.entries]){const k=e.provider+'/'+e.model;if(!seen.has(k)){seen.add(k);entries.push(e);}}
   return {version:a.version===b.version?a.version:a.version+' + '+b.version,source:[a.source,b.source].filter((s,i,all)=>s&&all.indexOf(s)===i).join(' | '),entries};}
-async function loadPrices(){loaded=null;$('prices').hidden=true;const b=$('baseline').value,c=$('candidate').value;if(!b||!c)return;
+const escH=v=>String(v??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function sideSummary(a,pricing,role){const cfg=a.configuration||{};const cases=a.cases||[];let cost=0,unknown=0,correct=0,scored=0,failed=0,cut=0;
+  for(const c of cases){if(c.status!=='ok')failed++;if(c.quality_score!=null){scored++;if(Number(c.quality_score)>=0.7)correct++;}
+    for(const x of c.calls){if((x.tags||{}).finish_reason==='length')cut++;const e=pricing.entries.find(p=>p.provider===x.provider&&p.model===x.model);
+      if(e&&x.input_tokens!=null&&x.output_tokens!=null)cost+=(x.input_tokens*Number(e.input_per_million_usd)+x.output_tokens*Number(e.output_per_million_usd))/1e6;else unknown++;}}
+  return '<div class="card" style="margin:0"><div class="help">'+role+'</div><h3 style="margin:.1rem 0">'+escH(a.name)+'</h3><div class="help">'+escH((cfg.provider||'')+'/'+(cfg.model||''))+' · suite '+escH(a.suite_id)+'</div>'
+    +'<div class="summary"><div><span class="help">Questions</span><strong>'+cases.length+'</strong></div><div><span class="help">Correct</span><strong>'+(scored?correct+' of '+scored:'not scored')+'</strong></div>'
+    +'<div><span class="help">Total cost</span><strong>$'+cost.toLocaleString(undefined,{maximumSignificantDigits:4})+(unknown?' +?':'')+'</strong></div></div>'
+    +(failed||cut||unknown?'<p class="help status inconclusive" style="margin:0">'+[failed?failed+' question(s) failed':'',cut?cut+' answer(s) cut off at the token limit':'',unknown?unknown+' call(s) without usage or price':''].filter(Boolean).join(' · ')+'. The verdict may be inconclusive.</p>':'')
+    +(cfg.system_prompt?'<details><summary class="help">Instructions</summary><pre>'+escH(cfg.system_prompt)+'</pre></details>':'')+'<a class="help" href="/artifacts/'+a.artifact_id+'">See its answers</a></div>';}
+function showPicked(left,right,pricing){$('picked-sides').innerHTML=sideSummary(left,pricing,'Baseline')+sideSummary(right,pricing,'Candidate');$('picked').hidden=false;addCopyButtons($('picked'));}
+async function loadPrices(){loaded=null;$('prices').hidden=true;$('picked').hidden=true;const b=$('baseline').value,c=$('candidate').value;if(!b||!c)return;
   try{const [left,right]=await Promise.all([api('artifacts/'+b),api('artifacts/'+c)]);if($('baseline').value!==b||$('candidate').value!==c)return;
-    const pricing=merge(left.pricing,right.pricing);$('pricing').value=JSON.stringify(pricing,null,2);
+    const pricing=merge(left.pricing,right.pricing);showPicked(left,right,pricing);$('pricing').value=JSON.stringify(pricing,null,2);
     const used=new Set([...left.cases,...right.cases].flatMap(k=>k.calls.map(x=>x.provider+'/'+x.model)));
     $('price-rows').innerHTML=pricing.entries.filter(e=>used.has(e.provider+'/'+e.model)).map(e=>'<tr><td>'+e.provider+'/'+e.model+'</td><td>$'+e.input_per_million_usd+'</td><td>$'+e.output_per_million_usd+'</td><td class="muted">'+pricing.version+'</td></tr>').join('');
     const missing=[...used].filter(m=>!pricing.entries.some(e=>e.provider+'/'+e.model===m));if(missing.length)$('price-rows').innerHTML+='<tr><td colspan="4" class="status fail">No price for '+missing.join(', ')+': add it in the JSON below, or the result will be inconclusive.</td></tr>';
     $('prices').hidden=false;loaded=true;}catch(e){$('message').hidden=false;$('message').textContent=e.message;}}
 $('baseline').addEventListener('change',()=>{filterCandidates();loadPrices();});$('candidate').addEventListener('change',loadPrices);
+// Start with the obvious pair: the two newest runs of the most recent suite, the older one as the baseline.
+(function(){const runs=[...$('candidate').options].filter(o=>o.value);if(!runs.length)return;const same=runs.filter(o=>o.dataset.suite===runs[0].dataset.suite);
+  if(same.length<2)return;$('baseline').value=same[1].value;filterCandidates();$('candidate').value=same[0].value;loadPrices();})();
 async function makeReport(){const el=$('message');const button=$('compare');button.disabled=true;button.innerHTML='<span class="spinner"></span>Costing both runs at the same prices and checking your limits…';try{const baseline=$('baseline').value,candidate=$('candidate').value;if(!baseline||!candidate)throw Error('Choose a baseline and a candidate run');if(!loaded)throw Error('Still loading the runs’ prices; try again in a moment');
   const policy={};for(const [id,key] of [['threshold','max_cost_increase_percent'],['ecso','max_ecso_increase_percent'],['success','min_candidate_task_success_rate_percent'],['quality','min_candidate_quality_score']]){const v=$(id).value;if(v!=='')policy[key]=v;}if(!Object.keys(policy).length)throw Error('Set at least one limit');
   const v=await api('comparisons',{baseline_id:baseline,candidate_id:candidate,pricing:JSON.parse($('pricing').value),policy,monthly_requests:Number($('traffic').value)});location.href='/reports/'+v.id;}catch(e){el.hidden=false;el.textContent=e.message;button.disabled=false;button.textContent='Compare';}}

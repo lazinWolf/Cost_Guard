@@ -45,18 +45,18 @@
       <td>{{ t.latency_ms|round(1) }} ms</td>
       <td><span class="status {{ t.status }}">{{ t.status }}</span></td>
     </tr>
-    <tr id="waterfall-row-{{ t.trace_id }}" class="waterfall" hidden><td colspan="7" style="background: #fafcfa;">
+    <tr id="waterfall-row-{{ t.trace_id }}" class="waterfall" hidden><td colspan="7" style="background: var(--surface-2);">
       {% set total_ms = [t.latency_ms, 1] | max %}
       {% for s in t.spans %}
-      {% set color = {'workflow': '#176a50', 'retrieval': '#0284c7', 'llm': '#8b5cf6', 'evaluation': '#f59e0b', 'server': '#64748b'}.get(s.kind, '#64748b') %}
-      <div style="margin: .35rem 0; padding: .5rem .6rem; border-radius: 6px; background: #fff; border-left: 4px solid {{ color }};">
+      {% set color = {'workflow': 'var(--accent)', 'retrieval': 'var(--c-retrieval)', 'llm': 'var(--c-llm)', 'evaluation': 'var(--c-eval)', 'server': 'var(--c-other)'}.get(s.kind, 'var(--c-other)') %}
+      <div style="margin: .35rem 0; padding: .5rem .6rem; border-radius: 6px; background: var(--surface); border-left: 4px solid {{ color }};">
         <div class="row" style="justify-content: space-between;">
           <div><span class="pill">{{ {'llm': 'model call', 'workflow': 'step', 'server': 'request'}.get(s.kind, s.kind) }}</span> <strong>{{ s.name }}</strong></div>
           <div><strong>{{ s.latency_ms|round(1) }} ms</strong> <span class="status {{ s.status }}">{{ s.status }}</span></div>
         </div>
         {% set offset_pct = [[(s.offset_ms or 0) / total_ms * 100, 0] | max, 100] | min %}
         {% set width_pct = [[s.latency_ms / total_ms * 100, 0] | max, 100 - offset_pct] | min %}
-        <div style="height: 6px; background: #e5ece8; border-radius: 3px; margin: .4rem 0; overflow: hidden;" title="starts +{{ s.offset_ms if s.offset_ms is not none else 'n/a' }} ms"><div style="height: 100%; margin-left: {{ offset_pct|round(2) }}%; width: {{ width_pct|round(2) }}%; min-width: 2px; background: {{ color }};"></div></div>
+        <div style="height: 6px; background: var(--track); border-radius: 3px; margin: .4rem 0; overflow: hidden;" title="starts +{{ s.offset_ms if s.offset_ms is not none else 'n/a' }} ms"><div style="height: 100%; margin-left: {{ offset_pct|round(2) }}%; width: {{ width_pct|round(2) }}%; min-width: 2px; background: {{ color }};"></div></div>
         {% if s.kind == 'llm' %}<div class="help">{{ s.attributes.provider }}/{{ s.attributes.model }}{% if s.attributes.prompt_tokens is defined %} · {{ s.attributes.prompt_tokens }} in / {{ s.attributes.completion_tokens }} out tokens{% endif %}{% if s.attributes.cost_usd is defined %} · ${{ "%.6f"|format(s.attributes.cost_usd) }}{% endif %}{% if s.attributes.truncated %} · <strong class="fail">answer cut off at the token limit</strong>{% endif %}{% if s.attributes.simulated %} · simulated{% endif %}</div>{% endif %}
         {% if s.attributes %}<details><summary class="help">All attributes</summary><div class="row" style="gap: .3rem;">{% for k, v in s.attributes.items() %}<span class="pill"><strong>{{ k }}</strong>: {{ v }}</span>{% endfor %}</div></details>{% endif %}
       </div>

@@ -92,6 +92,39 @@ class ReasoningModelTests(unittest.TestCase):
         self.assertEqual(case.calls[0].tags["error"], "model request failed: HTTP 429")
 
 
+class WorkOverviewTests(unittest.TestCase):
+    RUNS = [{"id": "c", "suite_id": "s", "name": "cand", "provider": "vertex", "model": "m2", "cases": 16,
+             "created_at": "2026-12-01T10:05:00"},
+            {"id": "b", "suite_id": "s", "name": "base", "provider": "vertex", "model": "m1", "cases": 16,
+             "created_at": "2026-12-01T10:00:00"}]
+
+    def step(self, reports=(), investigations=(), jobs=(), runs=None):
+        from costguard.web import _work
+        return _work(self.RUNS if runs is None else runs, list(reports), list(investigations),
+                     {"jobs": list(jobs), "investigations": []})[0]["step"]
+
+    def test_the_next_step_follows_the_workflow(self):
+        report = {"id": "r", "suite_id": "s", "status": "fail"}
+        self.assertEqual(self.step(runs=self.RUNS[1:])[3], "Run the candidate")
+        self.assertEqual(self.step()[3], "Compare")
+        self.assertEqual(self.step([report])[2], "/investigations?report_id=r")
+        self.assertEqual(self.step([report], [{"id": "i", "report_id": "r", "state": "running"}])[0], "running")
+        self.assertEqual(self.step([report], [{"id": "i", "report_id": "r", "state": "completed"}])[3], "Read the findings")
+        self.assertEqual(self.step([{**report, "status": "pass"}])[0], "done")
+        job = {"id": "j", "suite_id": "s", "name": "x", "provider": "vertex", "model": "m", "progress": 3, "total": 16}
+        self.assertIn("3 of 16", self.step(jobs=[job])[1])
+
+    def test_verdict_summary_names_the_reasons_and_headline_numbers(self):
+        from costguard.db import _verdict_summary
+        summary = _verdict_summary({"policy": {"violations": ["ECSO up 40%"], "unknowns": []}, "reasons": ["2 cases failed"],
+                                    "economic": {"outcome_economics": {
+                                        "cost_per_successful_task": {"baseline": "1", "candidate": "1.4", "delta_percent": "40", "delta": "0.4"},
+                                        "success_rate": {"baseline": "90", "candidate": "80", "delta_percent": "-11.1", "delta": "-10"}}}})
+        self.assertEqual(summary["why"], ["ECSO up 40%", "2 cases failed"])
+        self.assertEqual(summary["ecso"]["delta_percent"], "40")
+        self.assertEqual(summary["success"]["candidate"], "80")
+
+
 class PageTests(unittest.TestCase):
     def setUp(self):
         for patcher in (patch.dict(os.environ, {"COSTGUARD_AUTH_PASSWORD": ""}),
@@ -118,6 +151,17 @@ class PageTests(unittest.TestCase):
         self.assertIn('id="activity"', self.client.get("/").text)
         with patch.dict(os.environ, {"COSTGUARD_AUTH_PASSWORD": "pw-for-test"}):
             self.assertNotIn('id="activity"', self.client.get("/login").text)
+
+    def test_home_shows_what_each_suite_is_at(self):
+        with patch("costguard.web.db.get_dashboard_summary", return_value={}), \
+                patch("costguard.web.db.list_artifacts", return_value=WorkOverviewTests.RUNS), \
+                patch("costguard.web.db.list_comparisons", return_value=[]), \
+                patch("costguard.web.db.list_investigations", return_value=[]), \
+                patch("costguard.web.db.list_active", return_value={"jobs": [], "investigations": []}):
+            page = self.client.get("/").text
+        for text in ("What CostGuard is working on", "Suite <code>s</code>", "Compare base (baseline) with cand (candidate)",
+                     'id="theme-toggle"'):
+            self.assertIn(text, page)
 
     def test_activity_lists_running_work(self):
         active = {"jobs": [{"id": "j1", "state": "running", "progress": 2, "total": 16}], "investigations": []}

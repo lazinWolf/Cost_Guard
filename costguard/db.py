@@ -306,6 +306,18 @@ def get_comparison(report_id: str) -> dict | None:
         return {"id": row.id, "request": row.request_payload, "report": row.report} if row else None
 
 
+def _verdict_summary(report: dict) -> dict:
+    """The verdict in a sentence's worth of facts: why, and the two headline numbers."""
+    policy = report.get("policy") or {}
+    why = [*(policy.get("violations") or []), *(policy.get("unknowns") or []), *(report.get("reasons") or [])]
+    outcome = ((report.get("economic") or {}).get("outcome_economics")) or {}
+
+    def pick(metric: dict | None) -> dict | None:
+        return {k: metric.get(k) for k in ("baseline", "candidate", "delta_percent")} if metric else None
+    return {"why": list(dict.fromkeys(why))[:3], "ecso": pick(outcome.get("cost_per_successful_task")),
+            "success": pick(outcome.get("success_rate"))}
+
+
 def list_comparisons(limit: int = 50, offset: int = 0) -> list[dict]:
     cache_key = f"comparisons_{limit}" if not offset else f"comparisons_{limit}_{offset}"
     cached = get_cached(cache_key)
@@ -322,10 +334,19 @@ def list_comparisons(limit: int = 50, offset: int = 0) -> list[dict]:
         )
         rows = session.scalars(stmt).all()
         ids = {r.baseline_id for r in rows} | {r.candidate_id for r in rows}
-        names = dict(session.execute(select(ArtifactRow.id, ArtifactRow.name).where(ArtifactRow.id.in_(ids))).all()) if ids else {}
-        res = [{"id": r.id, "baseline_id": r.baseline_id, "candidate_id": r.candidate_id,
-                "baseline_name": names.get(r.baseline_id), "candidate_name": names.get(r.candidate_id),
-                "status": (r.report or {}).get("status"), "created_at": r.created_at.isoformat()} for r in rows]
+        config = ArtifactRow.payload["configuration"]
+        runs = {id_: {"name": name, "suite_id": suite, "model": f"{provider}/{model}" if model else None}
+                for id_, name, suite, provider, model in session.execute(
+                    select(ArtifactRow.id, ArtifactRow.name, ArtifactRow.suite_id, config["provider"].astext,
+                           config["model"].astext).where(ArtifactRow.id.in_(ids))).all()} if ids else {}
+        res = []
+        for r in rows:
+            base, cand = runs.get(r.baseline_id, {}), runs.get(r.candidate_id, {})
+            res.append({"id": r.id, "baseline_id": r.baseline_id, "candidate_id": r.candidate_id,
+                        "baseline_name": base.get("name"), "candidate_name": cand.get("name"),
+                        "baseline_model": base.get("model"), "candidate_model": cand.get("model"),
+                        "suite_id": base.get("suite_id"), "status": (r.report or {}).get("status"),
+                        "created_at": r.created_at.isoformat(), **_verdict_summary(r.report or {})})
         set_cached(cache_key, res)
         return res
 

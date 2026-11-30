@@ -9,6 +9,28 @@
   <a class="button secondary" href="/connections">Models</a>
 </div>
 
+{% if work %}<h2>What CostGuard is working on</h2>
+<p class="help">Each suite is one set of questions. CostGuard runs it on your current setup (baseline) and on the change (candidate), compares the two, and if needed investigates why.</p>
+{% for w in work %}{% set r = w.report %}
+<section class="card work">
+  <div class="row" style="justify-content: space-between;"><h3 style="margin:0">Suite <code>{{w.suite}}</code>{% if w.questions %} <span class="help">· {{w.questions}} questions</span>{% endif %}</h3>
+  <span class="help">last activity <time datetime="{{w.latest}}">{{w.latest[:16]|replace('T', ' ')}} UTC</time></span></div>
+  <div class="pipeline">
+    <div class="stage"><div class="help">Baseline (today)</div>{% if r %}<a href="/artifacts/{{r.baseline_id}}">{{r.baseline_name}}</a><div class="help">{{r.baseline_model or ''}}</div>{% elif w.runs|length > 1 %}<a href="/artifacts/{{w.runs[1].id}}">{{w.runs[1].name}}</a><div class="help">{{w.runs[1].provider}}/{{w.runs[1].model}}</div>{% elif w.runs %}<a href="/artifacts/{{w.runs[0].id}}">{{w.runs[0].name}}</a><div class="help">{{w.runs[0].provider}}/{{w.runs[0].model}}</div>{% else %}<span class="muted">running…</span>{% endif %}</div>
+    <div class="arrow">→</div>
+    <div class="stage"><div class="help">Candidate (the change)</div>{% if r %}<a href="/artifacts/{{r.candidate_id}}">{{r.candidate_name}}</a><div class="help">{{r.candidate_model or ''}}</div>{% elif w.runs|length > 1 %}<a href="/artifacts/{{w.runs[0].id}}">{{w.runs[0].name}}</a><div class="help">{{w.runs[0].provider}}/{{w.runs[0].model}}</div>{% else %}<span class="muted">not run yet</span>{% endif %}</div>
+    <div class="arrow">→</div>
+    <div class="stage"><div class="help">Verdict</div>{% if r %}<a href="/reports/{{r.id}}" class="status {{r.status}}">{{r.status}}</a>
+      {% if r.ecso %}<div class="help">cost per correct answer {{'%+.1f'|format(r.ecso.delta_percent|float) if r.ecso.delta_percent is not none else 'n/a'}}%</div>{% endif %}
+      {% if r.success %}<div class="help">correct {{r.success.baseline|float|round(0)|int}}% → {{r.success.candidate|float|round(0)|int}}%</div>{% endif %}
+      {% else %}<span class="muted">not compared yet</span>{% endif %}</div>
+    <div class="arrow">→</div>
+    <div class="stage"><div class="help">Why</div>{% if w.investigation %}<a href="/investigations/{{w.investigation.id}}" class="status {{w.investigation.state}}">investigation {{w.investigation.state}}</a>{% elif r and r.why %}<div class="help">{{r.why[0]}}</div>{% else %}<span class="muted">not investigated</span>{% endif %}</div>
+  </div>
+  <div class="next {{w.step[0]}}">{% if w.step[0] == 'running' %}<span class="spinner"></span>{% endif %}<strong>{{ {'running': 'Now', 'todo': 'Next', 'done': 'Done'}[w.step[0]] }}:</strong> {{w.step[1]}} <a class="button{% if w.step[0] != 'todo' %} secondary{% endif %}" href="{{w.step[2]}}">{{w.step[3]}}</a></div>
+</section>{% endfor %}
+{% endif %}
+
 {% if demo_enabled %}<section class="card"><h2>Try it in one click</h2><p>Creates two runs on the offline simulator (no model is called; everything is labelled simulated) and opens their comparison.</p><button id="demo" onclick="loadDemo()">Create a demo comparison</button><p id="demo-message" class="notice" hidden></p></section>{% endif %}
 
 <h2>How it works</h2>

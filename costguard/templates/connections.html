@@ -6,7 +6,7 @@
 <table><thead><tr><th>Provider</th><th>Status</th><th>How to connect</th></tr></thead><tbody>
 {%- for p in providers %}<tr><td>{{p.label}}</td><td>{% if p.configured %}<span class="status ok">Connected</span>{% else %}<span class="muted">Not connected</span>{% endif %}</td><td class="muted">{% if p.configured %}{% if p.name == 'simulator' %}Built in. Returns a labelled placeholder answer, for trying the workflow for free.{% else %}Set by {{p.setting}}{% endif %}{% else %}Set {{p.setting}}{% endif %}</td></tr>{% endfor %}
 </tbody></table>
-<p class="help">Connected providers' models appear in every model picker (Run, Investigate, Traces), with their list prices when known.</p></div>
+<p class="help">Connected providers' models appear in every model picker (Run, Investigate, Traces), with their list prices when known. On Kubernetes, put API keys in the <code>costguard-providers</code> Secret; locally, in <code>.env</code>. Restart the app and runner after adding one.</p></div>
 
 <form class="card" id="analyst-form"><h2>Investigation analyst</h2>
 <p class="help">When a comparison regresses, this model reads the evidence, explains what changed and proposes an experiment. Choose one that supports tool calls; it can differ from the model you test. Its own cost is recorded separately.</p>
