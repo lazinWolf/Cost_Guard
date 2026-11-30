@@ -312,7 +312,14 @@ class ObservabilityTracer:
             prompt_toks = int(sum(numeric("prompt_tokens")))
             comp_toks = int(sum(numeric("completion_tokens")))
             real_comp_toks = int(sum(numeric("completion_tokens", real_llm)))
-            gen_seconds = sum(s.latency_ms / 1000.0 for s in real_llm if s.latency_ms > 0)
+            # Generation time excludes time to first token (queueing, model load, prompt processing)
+            # when it is known; otherwise the whole call counts.
+            def generation_ms(span) -> float:
+                ttft = span.attributes.get("ttft_ms")
+                if isinstance(ttft, (int, float)) and 0 <= ttft < span.latency_ms:
+                    return span.latency_ms - ttft
+                return span.latency_ms
+            gen_seconds = sum(generation_ms(s) / 1000.0 for s in real_llm if s.latency_ms > 0)
             spans_by_kind: Dict[str, int] = {}
             for s in all_spans:
                 spans_by_kind[s.kind] = spans_by_kind.get(s.kind, 0) + 1

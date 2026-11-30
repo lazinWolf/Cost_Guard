@@ -29,7 +29,7 @@
   <div class="card" style="border-top: 4px solid #8b5cf6;">
     <h2 style="font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; color: #586a66; margin: 0 0 0.5rem;">Token Throughput</h2>
     <div class="metric" style="color: #6d28d9;">{{ metrics.tokens_per_second if metrics.tokens_per_second is not none else "n/a" }} <span style="font-size: 1rem; font-weight: normal; color: #586a66;">tok/s</span></div>
-    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">Real-model calls only · {{ metrics.total_tokens }} tokens in all ({{ metrics.simulated_llm_calls }} simulated calls)</p>
+    <p class="muted" style="margin: 0.3rem 0 0; font-size: 0.85rem;">Real-model output tokens per second of generation · {{ metrics.total_tokens }} tokens in all ({{ metrics.simulated_llm_calls }} simulated calls)</p>
   </div>
 
   <div class="card" style="border-top: 4px solid {% if metrics.error_rate_percent %}#e11d48{% else %}#16a34a{% endif %};">
@@ -53,6 +53,7 @@
       <option value="openai">openai</option>
       <option value="gateway">gateway</option>
     </select>
+    <input id="model-input" type="text" placeholder="model (provider default)" title="Model ID; blank uses the provider's default (for Ollama, name an installed model)" style="width: 220px;">
     <input id="prompt-input" type="text" placeholder="Ask a question (e.g., 'How does CostGuard gate CI/CD regressions?' or 'What are valid step kinds?')" value="How does CostGuard gate regressions in CI/CD?" style="flex: 1; min-width: 280px;">
     <button onclick="runLiveLLM()" id="run-llm-btn" style="min-width: 140px;">Execute LLM Call</button>
   </div>
@@ -176,6 +177,7 @@ async function runLiveLLM() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         provider: document.getElementById('provider-input').value,
+        model: document.getElementById('model-input').value.trim() || null,
         messages: [
           { role: 'system', content: 'You are CostGuard AI Assistant for AI DevOps and economic observability.' },
           { role: 'user', content: question }
@@ -192,6 +194,7 @@ async function runLiveLLM() {
     stats.textContent = `${na(data.latency_ms, ' ms')} · ${na(data.total_tokens)} tokens · TTFT ${na(data.ttft_ms, ' ms')} · Trace: ${data.trace_id}`;
     outText.textContent = data.content;
   } catch (err) {
+    outBox.style.display = 'none';
     alert('Execution error: ' + err.message);
   } finally {
     btn.disabled = false;

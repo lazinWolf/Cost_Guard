@@ -188,6 +188,19 @@ class ObservabilityTests(unittest.TestCase):
         self.assertIsNone(metrics["tokens_per_second"])
         self.assertEqual(ObservabilityTracer(seed_demo=True).get_metrics()["synthetic_traces"], 2)
 
+    def test_throughput_excludes_ttft_and_simulated_calls(self):
+        tracer_ = ObservabilityTracer(seed_demo=False)
+        with tracer_.start_trace("t"):
+            with tracer_.start_span("real", kind="llm", attributes={"completion_tokens": 60, "ttft_ms": 7000.0}) as real:
+                pass
+            with tracer_.start_span("sim", kind="llm", attributes={"completion_tokens": 10_000, "simulated": True}) as sim:
+                pass
+        real.latency_ms, sim.latency_ms = 8000.0, 0.5   # 1 s of generation after a 7 s first token
+        tracer_._cached_metrics = None
+        metrics = tracer_.get_metrics()
+        self.assertEqual(metrics["tokens_per_second"], 60.0)
+        self.assertEqual(metrics["avg_ttft_ms"], 7000.0)
+
     def test_percentiles_use_nearest_rank(self):
         tracer_ = ObservabilityTracer(seed_demo=False)
         for latency in (450.0, 1150.0):

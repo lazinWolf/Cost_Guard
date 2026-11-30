@@ -3,7 +3,7 @@
 <div class="card"><h2>Gateway <span class="status {{gateway.status}}">{{gateway.status}}</span></h2>
 <p><a class="button" href="{{gateway.settings_url}}" target="_blank" rel="noopener noreferrer">Open provider settings ↗</a></p>
 <p class="muted">The gateway opens in a separate tab. Add an OpenAI-compatible provider with your base URL, key, and model, or connect a local model server.</p>
-<h3>Available model IDs</h3>{% if gateway.models %}<ul>{% for model in gateway.models %}<li><code>{{model}}</code></li>{% endfor %}</ul>{% else %}<p>None discovered yet. Check the gateway and configure a provider.</p>{% endif %}</div>
+<h3>Available model IDs</h3>{% if gateway.models %}<ul>{% for model in gateway.models %}<li><code>{{model}}</code></li>{% endfor %}</ul>{% else %}<p>The gateway listed no models. Some providers (including custom OpenAI-compatible ones) do not support listing; their models still work when named as <code>provider/model</code>.</p>{% endif %}</div>
 <form class="card" id="analyst-form"><h2>Investigation analyst</h2>
 <p>Choose a model that supports chat tool calls. This model investigates saved workloads and proposes experiments. It can differ from the workload model.</p>
 <label for="analyst-model">Gateway model ID (provider/model)</label><input id="analyst-model" list="models" required placeholder="provider/model" value="{{(analyst.provider ~ '/' ~ analyst.model) if analyst else ''}}"><datalist id="models">{% for model in gateway.models %}<option value="{{model}}">{% endfor %}</datalist>

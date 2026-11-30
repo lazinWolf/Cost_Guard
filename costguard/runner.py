@@ -1,6 +1,7 @@
 """Sequential experiment runner. Network calls are never replayed after a lost lease."""
 
 import json
+import socket
 import os
 import threading
 import time
@@ -160,20 +161,31 @@ def execute_job(job_id: str, spec: ExperimentSpec, gateway_url: str | None = Non
     return job_id
 
 
+def _log(event: str, **fields) -> None:
+    print(json.dumps({"event": event, "runner": socket.gethostname(), **fields}), flush=True)
+
+
 def work_forever() -> None:
     while True:
         try:
             claimed = db.claim_job()
             if claimed:
                 job_id, spec = claimed
+                _log("job_started", job_id=job_id, cases=len(spec.cases))
+                started = time.monotonic()
                 try:
                     execute_job(job_id, spec)
                 except Exception as exc:
                     db.update_job(job_id, state="failed", error=f"runner error: {type(exc).__name__}")
+                job = db.get_job(job_id) or {}
+                _log("job_finished", job_id=job_id, state=job.get("state"),
+                     seconds=round(time.monotonic() - started, 2))
                 continue
             investigation_id = db.claim_investigation()
             if investigation_id:
+                _log("investigation_started", investigation_id=investigation_id)
                 execute_investigation(investigation_id)
+                _log("investigation_finished", investigation_id=investigation_id)
                 continue
         except Exception as exc:
             print(json.dumps({"event": "runner_error", "type": type(exc).__name__}), flush=True)
