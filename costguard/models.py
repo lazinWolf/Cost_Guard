@@ -15,8 +15,8 @@ class Schema(BaseModel):
 class ModelPrice(Schema):
     provider: str = Field(min_length=1)
     model: str = Field(min_length=1)
-    input_per_million_usd: Decimal = Field(ge=0)
-    output_per_million_usd: Decimal = Field(ge=0)
+    input_per_million_usd: Decimal = Field(ge=0, le=1_000_000)
+    output_per_million_usd: Decimal = Field(ge=0, le=1_000_000)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -42,8 +42,8 @@ class PricingCatalog(Schema):
 class ModelCall(Schema):
     provider: str = Field(min_length=1)
     model: str = Field(min_length=1)
-    input_tokens: int = Field(ge=0, strict=True)
-    output_tokens: int = Field(ge=0, strict=True)
+    input_tokens: int = Field(ge=0, le=10**12, strict=True)
+    output_tokens: int = Field(ge=0, le=10**12, strict=True)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -117,7 +117,7 @@ class ComparisonRequest(Schema):
     baseline: Workload
     candidate: Workload
     pricing: PricingCatalog
-    monthly_requests: int | None = Field(default=None, ge=0, strict=True)
+    monthly_requests: int | None = Field(default=None, ge=0, le=10**12, strict=True)
     policy: ComparisonPolicy | None = None
 
     @model_validator(mode="after")

@@ -1,12 +1,17 @@
-import time
+import decimal
+
 from fastapi import FastAPI, Request
-from fastapi.responses import Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError
 
 from costguard import ComparisonReport, ComparisonRequest, compare_workloads
 from costguard.api import router
 from costguard.observability import extract_w3c_trace_context, inject_w3c_trace_context, tracer
 from costguard.web import router as web_router
 from costguard.config import load_env
+from costguard.db import DatabaseUnavailable
 
 load_env()
 
@@ -16,8 +21,38 @@ app = FastAPI(
 )
 
 
+MAX_BODY_BYTES = 10 * 1024 * 1024
+
+
+@app.middleware("http")
+async def limit_body_size(request: Request, call_next):
+    length = request.headers.get("content-length")
+    if length is not None and (not length.isdigit() or int(length) > MAX_BODY_BYTES):
+        return JSONResponse({"detail": f"request body exceeds {MAX_BODY_BYTES // (1024 * 1024)} MB"}, 413)
+    return await call_next(request)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # FastAPI echoes each invalid input back; for large bodies that multiplies the payload.
+    errors = [{key: value for key, value in error.items() if key not in ("input", "ctx", "url")}
+              for error in exc.errors()[:20]]
+    return JSONResponse({"detail": jsonable_encoder(errors)}, 422)
+
+
+@app.exception_handler(decimal.InvalidOperation)
+async def decimal_overflow(request: Request, exc: decimal.InvalidOperation):
+    return JSONResponse({"detail": "numbers are too large to calculate exactly"}, 422)
+
+
+@app.exception_handler(DBAPIError)
+@app.exception_handler(DatabaseUnavailable)
+async def database_unavailable(request: Request, exc: Exception):
+    return JSONResponse({"detail": "database unavailable"}, 503)
+
+
 # Health checks, telemetry reads and status polling would otherwise evict real traces.
-UNTRACED_PREFIXES = ("/health", "/api/v1/ready", "/api/v1/observability", "/static", "/favicon")
+UNTRACED_PREFIXES = ("/health", "/api/v1/ready", "/api/v1/observability", "/observability", "/static", "/favicon")
 UNTRACED_POLLING = ("/api/v1/jobs/", "/api/v1/investigations/")
 
 

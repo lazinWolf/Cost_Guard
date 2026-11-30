@@ -116,7 +116,7 @@ class ComparisonInput(Schema):
     candidate_id: str
     pricing: PricingCatalog
     policy: ComparisonPolicy | None = None
-    monthly_requests: int | None = Field(default=None, ge=0, strict=True)
+    monthly_requests: int | None = Field(default=None, ge=0, le=10**12, strict=True)
 
 
 class BaselineInput(Schema):
@@ -126,15 +126,17 @@ class BaselineInput(Schema):
 class ScenarioInput(Schema):
     artifact_id: str
     pricing: PricingCatalog
-    monthly_requests: int = Field(ge=0, strict=True)
+    monthly_requests: int = Field(ge=0, le=10**12, strict=True)
 
 
 @router.get("/ready")
 def readiness():
     try:
-        db.ready()
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="database unavailable") from exc
+        online = db.ready()
+    except Exception:
+        online = False
+    if not online:
+        raise HTTPException(status_code=503, detail="database unavailable")
     return {"status": "ok"}
 
 

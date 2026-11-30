@@ -57,6 +57,45 @@ class OfflineSurfaceTests(unittest.TestCase):
         self.assertNotIn("None", response.text)
         self.assertIn("No traces yet", response.text)
 
+    def test_readiness_reports_database_down(self):
+        self.assertEqual(self.client.get("/api/v1/ready").status_code, 503)
+
+    def test_database_errors_are_503_not_500(self):
+        from sqlalchemy.exc import OperationalError
+        with patch("costguard.db.list_artifacts", side_effect=OperationalError("SELECT", {}, Exception("down"))):
+            self.assertEqual(self.client.get("/api/v1/artifacts").status_code, 503)
+        # With the circuit breaker open (setUp), routes fail fast with the same status.
+        self.assertEqual(self.client.get("/api/v1/artifacts").status_code, 503)
+
+
+class InputHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(main.app)
+        import json
+        self.body = json.load(open("examples/comparison.json"))
+
+    def test_validation_errors_do_not_echo_the_input(self):
+        response = self.client.post("/compare", json={"baseline": "x" * 100_000})
+        self.assertEqual(response.status_code, 422)
+        self.assertLess(len(response.content), 5_000)
+
+    def test_oversized_bodies_are_rejected(self):
+        response = self.client.post("/compare", content=b"{" + b" " * (11 * 1024 * 1024) + b"}",
+                                    headers={"content-type": "application/json"})
+        self.assertEqual(response.status_code, 413)
+
+    def test_extreme_numbers_never_500(self):
+        cases = [("monthly_requests", 10**12), ("monthly_requests", 10**30)]
+        for field, value in cases:
+            body = {**self.body, field: value}
+            self.assertIn(self.client.post("/compare", json=body).status_code, (200, 422), value)
+        body = {**self.body}
+        body["pricing"] = {**body["pricing"], "entries": [
+            {**entry, "input_per_million_usd": 1_000_000} for entry in body["pricing"]["entries"]]}
+        body["candidate"]["runs"][0]["calls"][0]["input_tokens"] = 10**12
+        self.assertEqual(self.client.post("/compare", json={**body, "monthly_requests": 10**12}).status_code, 200)
+
+
 
 if __name__ == "__main__":
     unittest.main()

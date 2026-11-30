@@ -24,8 +24,8 @@ class Call(Schema):
     step_id: str = Field(min_length=1)
     provider: str = Field(min_length=1)
     model: str = Field(min_length=1)
-    input_tokens: int | None = Field(default=None, ge=0, strict=True)
-    output_tokens: int | None = Field(default=None, ge=0, strict=True)
+    input_tokens: int | None = Field(default=None, ge=0, le=10**12, strict=True)
+    output_tokens: int | None = Field(default=None, ge=0, le=10**12, strict=True)
     usage_source: Literal["provider", "gateway", "estimated", "missing"]
     status: Literal["ok", "error"]
     latency_ms: Decimal = Field(ge=0)

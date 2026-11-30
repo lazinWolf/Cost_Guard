@@ -1,4 +1,4 @@
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Context, Decimal, ROUND_HALF_UP
 
 from .models import (
     DEFAULT_SUCCESS_THRESHOLD,
@@ -22,8 +22,12 @@ METRIC_PRECISION = Decimal("0.0001")
 PERCENT_PRECISION = Decimal("0.01")
 
 
+# Wide enough that rounding never overflows for any bounded input (the default context has 28 digits).
+_ROUNDING_CONTEXT = Context(prec=80)
+
+
 def _round(value: Decimal, precision: Decimal) -> Decimal:
-    return value.quantize(precision, rounding=ROUND_HALF_UP)
+    return value.quantize(precision, rounding=ROUND_HALF_UP, context=_ROUNDING_CONTEXT)
 
 
 def _compare(
