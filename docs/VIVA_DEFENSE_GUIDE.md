@@ -62,7 +62,7 @@
 - **Question:** Is your setup reproducible?
 - **Answer:**
   - **Yes, 100% reproducible:**
-    1. Run `python demo_eval.py` to reproduce the entire quantitative comparison and gating decision in 2 seconds.
+    1. Run `bash validate.sh` (or `POST /compare` with `examples/comparison.json`) to reproduce the quantitative comparison and gating decision in seconds.
     2. Run `python -m unittest discover -v` to verify all 64 unit and integration tests passing deterministically.
     3. All fixtures, pricing catalogs, and schemas are versioned JSON files in the repo.
 
@@ -89,7 +89,7 @@ When the professor says: *"Show me the demo / prototype"*
 ### Step 1: Run the Live Evaluation Demo
 In the project terminal, run:
 ```bash
-python demo_eval.py
+curl -s -X POST localhost:8000/compare -H 'Content-Type: application/json' -d @examples/comparison.json
 ```
 **Point to the screen and say:**
 1. *"Here is our experimental setup: Baseline main branch vs Candidate pull request."*
@@ -99,7 +99,9 @@ python demo_eval.py
 
 ### Step 1b: Show the PR gate the CI runs
 ```bash
-python simulate_pr_bot.py
+python -m costguard measure --output base.json
+python -m costguard measure --workload examples/workload_top_k6.json --output pr.json
+python -m costguard gate --baseline base.json --candidate pr.json --pricing examples/pricing.json --policy examples/policy.json
 ```
 *"This is exactly what our GitHub workflow does on every pull request: it measures the RAG workload at the base commit and at the PR head, then gates the pair on ECSO with the base commit's policy. Raising `top_k` from 2 to 6 fails the gate even though retrieval succeeds more often."*
 
