@@ -146,6 +146,12 @@ so a pull request cannot relax its own limits. The report goes to the job summar
 PR comment (skipped for fork PRs). Both `fail` and `inconclusive` fail the check. Change
 `costguard.workload.json` (for example `top_k`) in a PR to see it work.
 
+That measurement runs on the offline simulator: exact tokens, illustrative prices, no model
+quality. For real evidence the same workflow also gates the support suite: a PR that changes the
+deployed support-bot configuration (`examples/support_suite/baseline.json`) must commit a run of
+it measured on Vertex, which `costguard verify` ties to the spec and the gate compares with the
+base's recorded run at Vertex list prices (see `examples/support_suite/README.md`).
+
 ## Other surfaces
 
 - **REST API**: OpenAPI at `/docs`. Artifacts, suites, baselines, jobs, comparisons,

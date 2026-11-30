@@ -1,5 +1,6 @@
 """Sequential experiment runner. Network calls are never replayed after a lost lease."""
 
+import hashlib
 import json
 import socket
 import threading
@@ -100,13 +101,49 @@ def run_case(spec: ExperimentSpec, case: CaseInput, client: httpx.Client,
     )
 
 
+def cases_fingerprint(spec: ExperimentSpec) -> str:
+    """SHA-256 of the case prompts and scoring rules, recorded so a run can be tied to its spec."""
+    payload = json.dumps([case.model_dump(mode="json") for case in spec.cases], sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _configuration(spec: ExperimentSpec) -> dict[str, str]:
+    return {"kind": spec.kind, "provider": spec.provider, "model": spec.model,
+            "system_prompt": spec.system_prompt, "limits": spec.limits.model_dump_json(),
+            "cases_sha256": cases_fingerprint(spec)}
+
+
+def spec_mismatches(spec: ExperimentSpec, artifact: ExecutionArtifact) -> list[str]:
+    """Why `artifact` is not a complete run of `spec` (empty when it is).
+
+    Used by the PR gate to accept a recorded run only for the configuration it claims to measure.
+    """
+    reasons = []
+    if artifact.suite_id != spec.suite_id:
+        reasons.append(f"suite {artifact.suite_id!r} is not the spec's {spec.suite_id!r}")
+    recorded, expected = artifact.configuration, _configuration(spec)
+    for key in ("kind", "provider", "model", "system_prompt", "cases_sha256"):
+        if key not in recorded:
+            reasons.append(f"the run does not record {key}; measure it again")
+        elif recorded[key] != expected[key]:
+            reasons.append(f"{key} differs from the spec")
+    if "limits" in recorded:
+        then, now = json.loads(recorded["limits"]), json.loads(expected["limits"])
+        reasons += [f"limit {key} differs from the spec" for key in sorted(then.keys() & now.keys())
+                    if then[key] != now[key]]
+    ran = [case.case_id for case in artifact.cases]
+    if ran != [case.case_id for case in spec.cases]:
+        reasons.append("the run's cases are not the spec's cases")
+    failed = [case.case_id for case in artifact.cases if case.status != "ok"]
+    if failed:
+        reasons.append(f"cases failed: {', '.join(failed)}")
+    return reasons
+
+
 def _artifact(spec: ExperimentSpec, cases: list[CaseExecution]) -> ExecutionArtifact:
     return ExecutionArtifact(
         artifact_id=uuid4(), suite_id=spec.suite_id, name=spec.name,
-        configuration={"kind": spec.kind, "provider": spec.provider,
-                       "model": spec.model, "system_prompt": spec.system_prompt,
-                       "limits": spec.limits.model_dump_json()},
-        pricing=spec.pricing, cases=cases,
+        configuration=_configuration(spec), pricing=spec.pricing, cases=cases,
     )
 
 
