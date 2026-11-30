@@ -1,0 +1,20 @@
+# HTTPS with a Google-managed certificate. With no domain of our own, the hostname is sslip.io's
+# wildcard DNS for the reserved static IP (136.82.191.177). For a real domain, point its A record
+# at the static IP and replace the hostname here. Provisioning takes 15-60 minutes.
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: costguard-cert
+spec:
+  domains:
+    - 136-82-191-177.sslip.io
+---
+# Plain HTTP answers with a redirect to HTTPS.
+apiVersion: networking.gke.io/v1beta1
+kind: FrontendConfig
+metadata:
+  name: costguard-frontend
+spec:
+  redirectToHttps:
+    enabled: true
+    responseCodeName: MOVED_PERMANENTLY_DEFAULT

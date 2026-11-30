@@ -10,10 +10,12 @@ from decimal import Decimal
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from urllib.parse import parse_qs
+
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import db
+from . import auth, db
 from .observability import tracer
 
 router = APIRouter()
@@ -21,6 +23,7 @@ templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.filters["money"] = lambda value: format(Decimal(str(value)), ".8f") if value is not None else "Unknown"
 templates.env.filters["pct"] = lambda value: f"{value}%" if value is not None else "n/a"
 templates.env.globals["db_online"] = lambda: db.is_db_online()
+templates.env.globals["auth_enabled"] = auth.enabled
 root = Path(__file__).resolve().parent.parent
 
 
@@ -37,6 +40,41 @@ def _safe(load, default):
 def _example_pricing() -> str:
     example = json.loads((root / "examples" / "experiment_baseline.json").read_text())
     return json.dumps(example["pricing"], indent=2)
+
+
+@router.get("/login", response_class=HTMLResponse)
+def login_page(request: Request, next: str = "/"):
+    if not auth.enabled():
+        return RedirectResponse("/", 303)
+    return templates.TemplateResponse(request, "login.html", {"next": auth.safe_next(next), "error": None})
+
+
+@router.post("/login", response_class=HTMLResponse)
+async def login(request: Request):
+    if not auth.enabled():
+        return RedirectResponse("/", 303)
+    form = {key: values[0] for key, values in parse_qs((await request.body()).decode(errors="replace")).items()}
+    target = auth.safe_next(form.get("next"))
+    address = auth.client_address(request)
+    if auth.throttled(address):
+        return templates.TemplateResponse(request, "login.html", {
+            "next": target, "error": "Too many failed sign-ins. Try again in a few minutes."}, status_code=429)
+    user = form.get("username", "")
+    if not auth.check_password(user, form.get("password", "")):
+        auth.record_failure(address)
+        return templates.TemplateResponse(request, "login.html", {
+            "next": target, "error": "Wrong username or password."}, status_code=401)
+    response = RedirectResponse(target, 303)
+    response.set_cookie(auth.SESSION_COOKIE, auth.session_cookie(user), max_age=auth.SESSION_SECONDS,
+                        httponly=True, samesite="lax", secure=auth.is_https(request))
+    return response
+
+
+@router.post("/logout")
+def logout():
+    response = RedirectResponse("/login" if auth.enabled() else "/", 303)
+    response.delete_cookie(auth.SESSION_COOKIE)
+    return response
 
 
 @router.get("/", response_class=HTMLResponse)

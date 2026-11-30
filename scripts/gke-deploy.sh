@@ -4,8 +4,9 @@
 #   IMAGE=asia-south1-docker.pkg.dev/PROJECT/costguard/costguard:TAG scripts/gke-deploy.sh
 #
 # The cluster needs a reserved global static IP named "costguard-ip" (see k8s/README.md).
-# On the first deploy a random database password is generated into Secret costguard-db; later
-# deploys keep it (Postgres only reads the password when it initialises its volume).
+# On the first deploy random passwords are generated into Secrets costguard-db (Postgres) and
+# costguard-auth (the "admin" sign-in); later deploys keep both. Read the sign-in password with:
+#   kubectl -n costguard get secret costguard-auth -o jsonpath='{.data.password}' | base64 -d
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${IMAGE:?set IMAGE to the full image reference, e.g. REGION-docker.pkg.dev/PROJECT/costguard/costguard:TAG}"
@@ -18,6 +19,11 @@ if ! kubectl -n "$NS" get secret costguard-db >/dev/null 2>&1; then
     --from-literal=POSTGRES_PASSWORD="$password" \
     --from-literal=DATABASE_URL="postgresql+psycopg://costguard:${password}@postgres:5432/costguard"
   echo "created Secret costguard-db with a random password"
+fi
+if ! kubectl -n "$NS" get secret costguard-auth >/dev/null 2>&1; then
+  kubectl -n "$NS" create secret generic costguard-auth \
+    --from-literal=password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+  echo "created Secret costguard-auth (sign in as admin; password in the Secret)"
 fi
 
 # Every workload image is the placeholder costguard:latest in the base; point it at the registry.
@@ -36,11 +42,18 @@ api="http://127.0.0.1:$port"
 for _ in $(seq 60); do curl -sf "$api/api/v1/ready" >/dev/null && break; sleep 1; done
 curl -sf "$api/api/v1/ready" >/dev/null || { echo "FAIL: API not ready"; exit 1; }
 echo "ok   readiness"
-status=$(curl -sf -X POST "$api/compare" -H 'content-type: application/json' --data @examples/comparison.json \
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$api/compare" -H 'content-type: application/json' -d '{}')
+[ "$code" = 401 ] || { echo "FAIL: unauthenticated request got $code, expected 401"; exit 1; }
+echo "ok   unauthenticated API request refused (401)"
+password=$(kubectl -n "$NS" get secret costguard-auth -o jsonpath='{.data.password}' | base64 -d)
+# Credentials go through stdin (-K -), not the command line where other processes could see them.
+status=$(printf 'user = "admin:%s"\n' "$password" | curl -sf -K - -X POST "$api/compare" -H 'content-type: application/json' --data @examples/comparison.json \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["policy"]["status"])')
 [ "$status" = fail ] || { echo "FAIL: examples/comparison.json gated '$status', expected 'fail'"; exit 1; }
 echo "ok   POST /compare gates examples/comparison.json: $status"
 
-ip=$(kubectl -n "$NS" get ingress costguard-ingress -o jsonpath='{.status.loadBalancer.ingress[0].ip}' || true)
+host=$(kubectl -n "$NS" get managedcertificate costguard-cert -o jsonpath='{.spec.domains[0]}')
+cert=$(kubectl -n "$NS" get managedcertificate costguard-cert -o jsonpath='{.status.certificateStatus}' || true)
 echo "Deployed ${IMAGE}"
-echo "Public URL: http://${ip:-<pending: the load balancer takes a few minutes>}/"
+echo "Certificate: ${cert:-Provisioning}"
+echo "Public URL: https://${host}/"
