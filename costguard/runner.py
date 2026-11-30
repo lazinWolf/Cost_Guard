@@ -2,7 +2,6 @@
 
 import json
 import socket
-import os
 import threading
 import time
 from decimal import Decimal
@@ -14,7 +13,8 @@ import httpx
 from . import db
 from .economics import case_cost
 from .execution import Call, CaseExecution, ExecutionArtifact, ExperimentSpec, Step
-from .investigation_worker import execute_investigation, gateway_headers
+from .gateway import chat_target, gateway_headers, open_client, usage_source, usage_tokens
+from .investigation_worker import execute_investigation
 
 
 def _quality(answer: str, expected: str | None) -> tuple[Decimal | None, str | None]:
@@ -51,14 +51,15 @@ def run_case(spec: ExperimentSpec, case, client: httpx.Client,
                     error = "cancelled"
                     break
                 call_started = time.monotonic()
-                usage_source: Literal["gateway", "missing"] = "missing"
+                call_usage: Literal["provider", "gateway", "missing"] = "missing"
                 input_tokens: int | None = None
                 output_tokens: int | None = None
                 call_status: Literal["ok", "error"] = "error"
                 try:
+                    path, model_id = chat_target(spec.provider, spec.model)
                     response = client.post(
-                        "/v1/chat/completions",
-                        json={"model": f"{spec.provider}/{spec.model}",
+                        path,
+                        json={"model": model_id,
                               "messages": [{"role": "system", "content": spec.system_prompt},
                                            {"role": "user", "content": text}],
                               "max_tokens": spec.limits.max_output_tokens,
@@ -68,11 +69,11 @@ def run_case(spec: ExperimentSpec, case, client: httpx.Client,
                     response.raise_for_status()
                     data = response.json()
                     answer = data["choices"][0]["message"]["content"] or ""
-                    usage = data.get("usage")
-                    if usage and isinstance(usage.get("prompt_tokens"), int) and isinstance(usage.get("completion_tokens"), int):
-                        input_tokens = usage["prompt_tokens"]
-                        output_tokens = usage["completion_tokens"]
-                        usage_source = "gateway"
+                    input_tokens, output_tokens = usage_tokens(spec.provider, data.get("usage"))
+                    if input_tokens is not None and output_tokens is not None:
+                        call_usage = usage_source(spec.provider)
+                    else:
+                        input_tokens = output_tokens = None
                     call_status = "ok"
                     error = None
                 except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
@@ -81,7 +82,7 @@ def run_case(spec: ExperimentSpec, case, client: httpx.Client,
                 calls.append(Call(
                     call_id=str(uuid4()), step_id=model_step, provider=spec.provider,
                     model=spec.model, input_tokens=input_tokens,
-                    output_tokens=output_tokens, usage_source=usage_source,
+                    output_tokens=output_tokens, usage_source=call_usage,
                     status=call_status, latency_ms=elapsed, attempt=attempt,
                 ))
                 if call_status == "ok":
@@ -100,7 +101,6 @@ def run_case(spec: ExperimentSpec, case, client: httpx.Client,
 
 
 def execute_job(job_id: str, spec: ExperimentSpec, gateway_url: str | None = None) -> str:
-    url = gateway_url or os.environ.get("GATEWAY_URL") or "http://bifrost:8080"
     cases: list[CaseExecution] = []
     spent = Decimal("0")
     heartbeat_stop = threading.Event()
@@ -117,7 +117,9 @@ def execute_job(job_id: str, spec: ExperimentSpec, gateway_url: str | None = Non
     heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
     heartbeat_thread.start()
     try:
-        with httpx.Client(base_url=url, headers=gateway_headers()) as client:
+        # Vertex is called directly with Workload Identity; other providers go through the gateway.
+        with (httpx.Client(base_url=gateway_url, headers=gateway_headers()) if gateway_url
+              else open_client(spec.provider)) as client:
             for input_case in spec.cases:
                 job = db.get_job(job_id)
                 if job is None or job["state"] == "cancelled":

@@ -9,6 +9,7 @@ from pydantic import Field, ValidationError
 
 from .economics import case_cost
 from .execution import ExecutionArtifact, ExperimentSpec
+from .gateway import chat_target, usage_tokens
 from .models import Schema
 
 PROMPT_VERSION = "economic-investigator:v1"
@@ -211,8 +212,9 @@ def investigate(question: str, settings: AnalystSettings, tools: EvidenceTools,
         progress(result)
         seen_references = tools.references.copy()
         try:
-            response = client.post("/v1/chat/completions", json={
-                "model": f"{settings.provider}/{settings.model}", "messages": messages,
+            path, model_id = chat_target(settings.provider, settings.model)
+            response = client.post(path, json={
+                "model": model_id, "messages": messages,
                 "tools": TOOLS, "tool_choice": "auto", "max_tokens": settings.max_output_tokens,
                 "stream": False,
             }, timeout=settings.timeout_seconds)
@@ -234,10 +236,10 @@ def investigate(question: str, settings: AnalystSettings, tools: EvidenceTools,
         usage = data.get("usage", {}) or {}
         if not isinstance(usage, dict):
             usage = {}
-        input_tokens, output_tokens = usage.get("prompt_tokens"), usage.get("completion_tokens")
-        known = all(type(value) is int and value >= 0 for value in (input_tokens, output_tokens))
+        input_tokens, output_tokens = usage_tokens(settings.provider, usage)
+        known = input_tokens is not None and output_tokens is not None
         amount: Decimal | None = None
-        if known:
+        if input_tokens is not None and output_tokens is not None:
             amount = (Decimal(input_tokens) * settings.input_per_million_usd
                       + Decimal(output_tokens) * settings.output_per_million_usd) / 1000000
             spent += amount
