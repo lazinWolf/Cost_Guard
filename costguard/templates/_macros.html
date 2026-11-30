@@ -1,0 +1,20 @@
+{% macro model_picker(id, groups, selected=none, placeholder="Choose a model") -%}
+<select id="{{id}}" class="model-picker" data-other="{{id}}-other">
+  {%- set ns = namespace(found=false) %}
+  <option value="" disabled{% if not selected %} selected{% endif %}>{{placeholder}}</option>
+  {%- for group in groups %}
+  <optgroup label="{{group.label}}">
+    {%- for m in group.models %}
+    {%- if m.id == selected %}{% set ns.found = true %}{% endif %}
+    <option value="{{m.id}}" data-price='{{m.price|tojson if m.price else ""}}'{% if m.id == selected %} selected{% endif %}>{{m.model}}{% if m.price %} · ${{m.price.input}} in / ${{m.price.output}} out per 1M tokens{% else %} · price not known{% endif %}</option>
+    {%- endfor %}
+  </optgroup>
+  {%- endfor %}
+  {%- if selected and not ns.found %}
+  <option value="{{selected}}" data-price="" selected>{{selected}}</option>
+  {%- endif %}
+  <option value="__other">Other model (type its name)…</option>
+</select>
+<input id="{{id}}-other" class="model-other" placeholder="provider/model, for example groq/llama-3.3-70b-versatile" hidden>
+{%- if not groups %}<p class="muted">No model provider is connected. See <a href="/connections">Models</a>.</p>{% endif %}
+{%- endmacro %}

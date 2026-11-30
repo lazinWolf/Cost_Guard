@@ -5,6 +5,7 @@ import threading
 from . import db
 from .execution import ExperimentSpec
 from .providers import ProviderError, open_client
+from .observability import tracer
 from .investigation import AnalystSettings, EvidenceTools, investigate
 
 __all__ = ["execute_investigation"]
@@ -37,7 +38,12 @@ def execute_investigation(investigation_id: str) -> None:
         source = row["request"].get("source_spec")
         tools = EvidenceTools(saved, left, right, ExperimentSpec.model_validate(source) if source else None)
         analyst = AnalystSettings.model_validate(row["request"]["analyst"])
-        with open_client(analyst.provider) as client:
+        with open_client(analyst.provider) as client, \
+                tracer.start_trace(f"investigation {investigation_id[:8]}", metadata={
+                    "investigation_id": investigation_id, "report_id": row["report_id"],
+                    "analyst": f"{analyst.provider}/{analyst.model}"}), \
+                tracer.start_span("investigation", kind="workflow", attributes={
+                    "investigation_id": investigation_id, "report_id": row["report_id"]}):
             result = investigate(row["request"]["question"], analyst, tools, client,
                 progress=lambda result: db.update_investigation(investigation_id, result=result),
                 should_continue=lambda: (db.get_investigation(investigation_id) or {}).get("state") == "running")

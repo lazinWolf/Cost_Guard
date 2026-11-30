@@ -10,7 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import Field
 
-from . import db, providers
+from . import db, providers, trace_store
 from .analysis import _compare, _mean
 from .economics import case_cost, compare_artifacts
 from .execution import ExecutionArtifact, ExperimentSpec
@@ -316,12 +316,15 @@ def llm_chat(data: ChatInput):
 
 @router.get("/observability/traces")
 def get_traces(limit: int = Query(50, ge=1, le=1000), status: str | None = None):
-    return {"traces": tracer.list_traces(limit=limit, status=status)}
+    """Recent traces from every process (via Jaeger when JAEGER_QUERY_URL is set) and this one."""
+    view = trace_store.collected(limit=limit if status is None else 1000)
+    traces = [t for t in view["traces"] if status is None or t["status"] == status][:limit]
+    return {"traces": traces, "source": view["source"]}
 
 
 @router.get("/observability/traces/{trace_id}")
 def get_trace(trace_id: str):
-    trace = tracer.get_trace(trace_id)
+    trace = trace_store.find(trace_id)
     if trace is None:
         raise HTTPException(404, "trace not found")
     return trace
@@ -329,7 +332,7 @@ def get_trace(trace_id: str):
 
 @router.get("/observability/metrics")
 def get_observability_metrics():
-    return tracer.get_metrics()
+    return {**trace_store.collected(limit=1)["metrics"], "otlp_export": dict(tracer.export_stats)}
 
 
 @router.get("/observability/otel")

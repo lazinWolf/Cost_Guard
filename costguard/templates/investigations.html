@@ -1,23 +1,22 @@
-{% extends "base.html" %}{% block title %}Investigations · CostGuard{% endblock %}
+{% extends "base.html" %}{% block title %}Investigate · CostGuard{% endblock %}
 {% block content %}
-<h1>Investigate workload economics</h1>
-<p class="muted">Ask the analyst to examine saved evidence, investigate a regression, and propose an experiment you can measure.</p>
+<h1>Find out why</h1>
+<p class="lead">An analyst model reads a saved comparison (the numbers, the settings and individual answers), explains what changed, and proposes a new prompt you can run and compare with one click. It only sees saved evidence; the verdict always comes from the measurements, not from the analyst.</p>
 {% if analyst and reports %}
 <form class="card" id="investigation-form">
-  <label for="report">Comparison to investigate</label>
-  <select id="report" required>{% for report in reports %}<option value="{{report.id}}" {% if report.id == selected_report %}selected{% endif %}>{{report.id[:8]}} · {{report.status}} · {{report.created_at[:10]}}</option>{% endfor %}</select>
-  <label for="question">What do you want to understand or improve?</label>
+  <label for="report">Comparison</label>
+  <select id="report" required>{% for report in reports %}<option value="{{report.id}}" {% if report.id == selected_report %}selected{% endif %}>{{report.baseline_name or report.baseline_id[:8]}} → {{report.candidate_name or report.candidate_id[:8]}} · {{report.status}} · {{report.created_at[:16]|replace('T', ' ')}}</option>{% endfor %}</select>
+  <label for="question">What do you want to know?</label>
   <textarea class="question" id="question" required minlength="4" maxlength="2000">Explain the cost change, inspect the cases contributing most, and propose a prompt experiment that could reduce cost while preserving quality.</textarea>
-  <p>Analyst: <strong>{{analyst.provider}}/{{analyst.model}}</strong> · up to {{analyst.max_calls}} calls · stop threshold ${{analyst.stop_after_usd}}.</p>
-  <p class="muted">Starting an investigation calls your selected model. Its cost is recorded separately. Thresholds are checked between calls; an in-flight call can exceed them.</p>
-  <p class="muted">The analyst receives the selected report, configuration and requested case evidence, including available case inputs.</p>
-  <button id="start" type="submit">Start investigation</button>
+  <p>Analyst: <strong>{{analyst.provider}}/{{analyst.model}}</strong> (<a href="/connections">change</a>) · at most {{analyst.max_calls}} model calls · stops after ${{analyst.stop_after_usd}}.</p>
+  <p class="help">This calls the analyst model, so it may cost money; its cost is shown with the result. Limits are checked between calls.</p>
+  <button id="start" type="submit">Investigate</button>
   <p id="message" class="notice" hidden></p>
 </form>
 {% else %}
-<div class="notice">{% if not analyst %}<p><a href="/connections">Configure an analyst model</a> to begin.</p>{% endif %}{% if not reports %}<p>Create a comparison on <a href="/reports">Reports</a>, or <a href="/">load the demo</a>, to supply evidence.</p>{% endif %}</div>
+<div class="notice">{% if not analyst %}<p>First <a href="/connections">choose an analyst model</a> on the Models page.</p>{% endif %}{% if not reports %}<p>Then <a href="/reports">compare two runs</a>: the analyst investigates a saved comparison.</p>{% endif %}</div>
 {% endif %}
-<section class="card"><h2>Saved investigations</h2>
+<section class="card"><h2>Past investigations</h2>
 {% if investigations %}<table><tr><th>Question</th><th>Status</th></tr>{% for item in investigations %}<tr><td><a href="/investigations/{{item.id}}">{{item.question}}</a></td><td class="status {{item.state}}">{{item.state}}</td></tr>{% endfor %}</table>{% else %}<p>No investigations yet.</p>{% endif %}</section>
 <script>
 document.getElementById('investigation-form')?.addEventListener('submit', async event => {

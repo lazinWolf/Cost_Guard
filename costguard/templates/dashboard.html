@@ -1,14 +1,29 @@
-{% extends "base.html" %}{% block title %}CostGuard overview{% endblock %}
-{% block content %}<h1>Investigate AI workload economics</h1><p class="muted">Ask a model to investigate evidence, propose an experiment, and measure the result against your constraints.</p>
-<section class="card"><h2>Start an economic investigation</h2><p>Use a saved comparison to examine what changed and decide what to test next.</p><a class="button" href="/investigations">Investigations</a></section>
-{% if demo_enabled %}<section class="card"><h2>Try the complete demo</h2><p>Create baseline and candidate runs on the offline simulator and open their comparison. No model provider is called; the runs are labelled as simulated. An unconfigured analyst is set to the scripted analyst.</p><button id="demo" onclick="loadDemo()">Create demo comparison</button><p id="demo-message" class="notice" hidden></p></section>{% endif %}
-<div class="grid"><div class="card"><h2>1. Connect a model</h2><p>See which model providers this deployment can reach.</p><a class="button" href="/connections">Connections</a></div>
-<div class="card"><h2>2. Run a case suite</h2><p>Capture calls, usage, latency and quality.</p><a class="button" href="/experiments">Experiments</a></div>
-<div class="card"><h2>3. Compare & Unit Economics</h2><p>Inspect cost per task, ECSO, and gate regressions.</p><a class="button" href="/reports">Reports</a></div>
-<div class="card"><h2>4. Observability & Traces</h2><p>Inspect live span waterfalls, TTFT, and tokens.</p><a class="button" href="/observability">Observability</a></div></div>
-<div class="grid"><section class="card"><h2>Recent runs</h2>{% for a in artifacts %}<p><a href="/artifacts/{{a.id}}">{{a.name}}</a> <span class="muted">{{a.suite_id}}</span></p>{% else %}<p>No saved runs yet.</p>{% endfor %}</section>
-<section class="card"><h2>Recent reports</h2>{% for r in reports %}<p><a href="/reports/{{r.id}}">{{r.id[:8]}}</a> <span class="status {{r.status}}">{{r.status}}</span></p>{% else %}<p>No comparisons yet.</p>{% endfor %}</section></div>
-<section class="card"><h2>Recent investigations</h2>{% for item in investigations %}<p><a href="/investigations/{{item.id}}">{{item.question}}</a> · <span class="status {{item.state}}">{{item.state}}</span></p>{% else %}<p>Start one after creating a comparison and configuring an analyst.</p>{% endfor %}</section>
+{% extends "base.html" %}{% block title %}CostGuard{% endblock %}
+{% block content %}<h1>Is the change worth it?</h1>
+<p class="lead">Before you switch a model or rewrite a prompt, CostGuard runs both versions on the same questions, checks which answers are right, and tells you what each <em>correct</em> answer costs. You get pass or fail against your limits, with the evidence to back it.</p>
+
+<div class="card row" style="justify-content: space-between;">
+  <div><strong>Setup</strong><br>
+    {% if connected %}<span class="status ok">✓</span> Models: {{ connected|join(', ') }}{% else %}<span class="status fail">!</span> No model provider connected yet; the offline simulator works for trying things out{% endif %}<br>
+    {% if analyst %}<span class="status ok">✓</span> Investigations use {{analyst.provider}}/{{analyst.model}}{% else %}<span class="muted">○</span> No analyst model chosen (needed only for Investigate){% endif %}</div>
+  <a class="button secondary" href="/connections">Models</a>
+</div>
+
+{% if demo_enabled %}<section class="card"><h2>Try it in one click</h2><p>Creates two runs on the offline simulator (no model is called; everything is labelled simulated) and opens their comparison.</p><button id="demo" onclick="loadDemo()">Create a demo comparison</button><p id="demo-message" class="notice" hidden></p></section>{% endif %}
+
+<h2>How it works</h2>
+<div class="steps">
+  <div class="card step"><h3 style="margin-top:0">Run today's setup</h3><p class="help">Pick a model and a set of questions. This run is your <strong>baseline</strong>.</p><a href="/experiments">Run</a></div>
+  <div class="card step"><h3 style="margin-top:0">Run the change</h3><p class="help">Same questions, new model or prompt. This run is the <strong>candidate</strong>.</p><a href="/experiments">Run</a></div>
+  <div class="card step"><h3 style="margin-top:0">Compare</h3><p class="help">See cost per correct answer, success rate and the monthly bill, and get pass or fail.</p><a href="/reports">Compare</a></div>
+  <div class="card step"><h3 style="margin-top:0">Find out why</h3><p class="help">If it fails, an analyst model reads the evidence and proposes a fix you can test.</p><a href="/investigations">Investigate</a></div>
+</div>
+
+<div class="grid">
+<section class="card"><h2>Recent runs</h2>{% for a in artifacts %}<p><a href="/artifacts/{{a.id}}">{{a.name}}</a> <span class="help">{% if a.model %}{{a.provider}}/{{a.model}} · {% endif %}{{a.suite_id}}</span></p>{% else %}<p class="muted">No runs yet. <a href="/experiments">Start one</a>.</p>{% endfor %}</section>
+<section class="card"><h2>Recent comparisons</h2>{% for r in reports %}<p><a href="/reports/{{r.id}}">{{r.baseline_name or r.baseline_id[:8]}} → {{r.candidate_name or r.candidate_id[:8]}}</a> <span class="status {{r.status}}">{{r.status}}</span></p>{% else %}<p class="muted">No comparisons yet.</p>{% endfor %}</section>
+<section class="card"><h2>Recent investigations</h2>{% for item in investigations %}<p><a href="/investigations/{{item.id}}">{{item.question[:80]}}{% if item.question|length > 80 %}…{% endif %}</a> <span class="status {{item.state}}">{{item.state}}</span></p>{% else %}<p class="muted">None yet. Start one from a comparison.</p>{% endfor %}</section>
+</div>
 <script>
 async function loadDemo(){const button=document.getElementById('demo');const message=document.getElementById('demo-message');button.disabled=true;message.hidden=false;message.textContent='Running paired cases on the offline simulator…';
   async function api(path,body){const response=await fetch('/api/v1/'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const data=await response.json();if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));return data;}

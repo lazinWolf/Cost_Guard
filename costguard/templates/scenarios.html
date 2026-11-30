@@ -1,4 +1,31 @@
-{% extends "base.html" %}{% block title %}Scenarios · CostGuard{% endblock %}
-{% block content %}<h1>Price and traffic scenarios</h1><p class="muted">Reprice a saved execution while keeping its observed behavior and usage fixed. This does not predict quality or latency changes.</p>
-<div class="card"><label>Execution</label><select id="artifact">{% for a in artifacts %}<option value="{{a.id}}">{{a.name}} · {{a.id[:8]}}</option>{% endfor %}</select><label>Hypothetical pricing JSON</label><textarea id="pricing">{{pricing}}</textarea><label>Monthly requests</label><input id="traffic" type="number" min="0" value="100000"><p><button onclick="calculate()">Calculate scenario</button></p><pre id="result" hidden></pre></div>
-<script>async function calculate(){const el=document.getElementById('result');try{const data={artifact_id:document.getElementById('artifact').value,pricing:JSON.parse(document.getElementById('pricing').value),monthly_requests:Number(document.getElementById('traffic').value)};const r=await fetch('/api/v1/scenarios',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});el.textContent=JSON.stringify(await r.json(),null,2);}catch(e){el.textContent=e.message;}el.hidden=false;}</script>{% endblock %}
+{% extends "base.html" %}{% block title %}What-if prices · CostGuard{% endblock %}
+{% block content %}<h1>What if prices change?</h1>
+<p class="lead">Take a run you already measured and re-price it: what would it cost if a provider changed its prices, or at a different traffic level? The calls and token counts stay exactly as measured. This does not predict how a different model would answer; for that, <a href="/experiments">run it</a>.</p>
+<div class="card">
+<label for="artifact">Measured run</label><select id="artifact"><option value="" disabled{% if not selected %} selected{% endif %}>Choose a run</option>
+{%- for a in artifacts %}<option value="{{a.id}}"{% if a.id == selected %} selected{% endif %}>{{a.name}}{% if a.model %} · {{a.provider}}/{{a.model}}{% endif %} · {{a.suite_id}} · {{a.created_at[:16]|replace('T', ' ')}}</option>{% endfor %}</select>
+{% if not artifacts %}<p class="notice">No runs yet. <a href="/experiments">Run a suite</a> first.</p>{% endif %}
+<div id="models" hidden><h2 style="margin-top:1.2rem">Prices to try</h2><p class="help">USD per million tokens. Start from the prices the run was measured with and change any of them.</p>
+<table><thead><tr><th>Model</th><th>Measured with</th><th>Input price</th><th>Output price</th></tr></thead><tbody id="model-rows"></tbody></table></div>
+<label for="traffic">Requests per month</label><input id="traffic" type="number" min="0" value="100000">
+<p><button id="calc" onclick="calculate()">Calculate</button></p>
+<div id="result" class="verdict" hidden></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);let run=null;
+const money=v=>v==null?'unknown':'$'+Number(v).toLocaleString(undefined,{maximumSignificantDigits:6});
+async function load(){run=null;$('models').hidden=true;$('result').hidden=true;const id=$('artifact').value;if(!id)return;
+  try{const a=await api('artifacts/'+id);if($('artifact').value!==id)return;run=a;
+    const used=[...new Set(a.cases.flatMap(c=>c.calls.map(x=>x.provider+'/'+x.model)))];
+    $('model-rows').innerHTML=used.map((m,i)=>{const e=a.pricing.entries.find(x=>x.provider+'/'+x.model===m);return '<tr><td>'+m+'</td><td class="help">'+(e?'$'+e.input_per_million_usd+' / $'+e.output_per_million_usd:'no price')+'</td><td><input type="number" min="0" step="any" id="in-'+i+'" value="'+(e?e.input_per_million_usd:'')+'"></td><td><input type="number" min="0" step="any" id="out-'+i+'" value="'+(e?e.output_per_million_usd:'')+'"></td></tr>';}).join('');
+    $('models').dataset.models=JSON.stringify(used);$('models').hidden=false;}catch(e){show('inconclusive','Could not load that run: '+e.message);}}
+function show(kind,html){const r=$('result');r.className='verdict '+kind;r.innerHTML=html;r.hidden=false;}
+async function calculate(){const button=$('calc');button.disabled=true;try{if(!run)throw Error('Choose a run');
+  const models=JSON.parse($('models').dataset.models||'[]');const entries=models.map((m,i)=>{const cut=m.indexOf('/');const input=$('in-'+i).value,output=$('out-'+i).value;if(input===''||output==='')throw Error('Enter both prices for '+m);return {provider:m.slice(0,cut),model:m.slice(cut+1),input_per_million_usd:input,output_per_million_usd:output};});
+  const traffic=Number($('traffic').value);const r=await api('scenarios',{artifact_id:run.artifact_id,pricing:{version:'what-if-'+new Date().toISOString().slice(0,10),source:'entered on the What-if page',entries},monthly_requests:traffic});
+  if(r.status!=='hypothetical'){show('inconclusive','<strong>Cannot calculate.</strong> '+(r.reason||''));return;}
+  const c=r.cost_per_request_usd,m=r.monthly_cost_usd;const up=Number(c.delta)>0,same=Number(c.delta)===0;
+  show(same?'pass':up?'fail':'pass','<strong>'+(same?'No change':up?'More expensive':'Cheaper')+'</strong><br>Each request would cost <strong>'+money(c.candidate)+'</strong> instead of '+money(c.baseline)+(c.delta_percent!=null?' ('+(up?'+':'')+c.delta_percent+'%)':'')+'.'+(m?'<br>At '+traffic.toLocaleString()+' requests a month: <strong>'+money(m.candidate)+'</strong> instead of '+money(m.baseline)+'.':'')+'<p class="help" style="margin-bottom:0">'+r.assumption+'</p>');}
+  catch(e){show('inconclusive',e.message);}finally{button.disabled=false;}}
+$('artifact').addEventListener('change',load);if($('artifact').value)load();
+</script>{% endblock %}

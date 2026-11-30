@@ -1,5 +1,79 @@
-{% extends "base.html" %}{% block title %}Experiments · CostGuard{% endblock %}
-{% block content %}<h1>Run an experiment</h1><p class="muted">Edit the example case suite and model settings. Use the same suite and case IDs for the baseline and candidate.</p>
-<div class="card"><label for="spec">Experiment specification</label><textarea id="spec">{{example}}</textarea><p><button onclick="submitExperiment()">Start run</button></p><p id="message" class="notice" hidden></p></div>
-<div class="card"><h2>Jobs</h2><table><tr><th>Job</th><th>Progress</th><th>Status</th></tr>{% for job in jobs %}<tr><td><a href="/jobs/{{job.id}}">{{job.id[:8]}}</a></td><td>{{job.progress}} / {{job.total}}</td><td class="status {{job.state}}">{{job.state}}</td></tr>{% endfor %}</table></div>
-<script>async function submitExperiment(){const el=document.getElementById('message');try{const spec=JSON.parse(document.getElementById('spec').value);const r=await fetch('/api/v1/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(spec)});const data=await r.json();if(!r.ok)throw Error(JSON.stringify(data.detail));location.href='/jobs/'+data.job_id;}catch(e){el.hidden=false;el.textContent=e.message;}}</script>{% endblock %}
+{% extends "base.html" %}{% from "_macros.html" import model_picker %}{% block title %}Run · CostGuard{% endblock %}
+{% block content %}<h1>Run a test suite</h1>
+<p class="lead">Send the same set of questions to a model and record every answer, its token usage, cost and score. Run it once for your current setup (the <em>baseline</em>) and once for the change you are considering (the <em>candidate</em>), then compare the two.</p>
+
+<div class="card">
+<div class="grid">
+  <div><label for="start">Start from</label><select id="start">
+    <optgroup label="Examples">{% for t in run_templates %}<option value="{{t.id}}"{% if t.id == default_template %} selected{% endif %}>{{t.label}}</option>{% endfor %}</optgroup>
+    {% if suites %}<optgroup label="Your saved suites">{% for s in suites %}<option value="suite:{{s.suite_id}}"{% if 'suite:' ~ s.suite_id == default_template %} selected{% endif %}>{{s.suite_id}} (last run: {{s.name}})</option>{% endfor %}</optgroup>{% endif %}
+  </select><p class="help">Loads a set of questions you can edit below.</p></div>
+  <div><label for="suite">Suite name</label><input id="suite" required><p class="help">Only runs of the same suite can be compared. Keep it when you change the model or prompt.</p></div>
+</div>
+
+<label for="run-model">Model</label>
+{{ model_picker("run-model", model_groups, none, "Choose the model to test") }}
+<p class="price-line" id="price-line"></p>
+<div id="manual-price" class="grid" hidden><div><label for="in-price">Input price (USD per million tokens)</label><input id="in-price" type="number" min="0" step="any"></div><div><label for="out-price">Output price (USD per million tokens)</label><input id="out-price" type="number" min="0" step="any"></div></div>
+
+<label for="name">Run label</label><input id="name" required placeholder="for example: flash-lite, shorter prompt">
+<p class="help">How this run appears when you compare. Defaults to the model name.</p>
+
+<label for="system">Instructions (system prompt)</label><textarea id="system" rows="6"></textarea>
+
+<h2 style="margin-top:1.4rem">Questions <span class="pill" id="case-count"></span></h2>
+<p class="help">Each question is one test case. <strong>Expected facts</strong>: one per line, and the answer must contain each one to score well; separate accepted spellings with <code>|</code> (for example <code>14 days | 14-day | two weeks</code>). Start with <code>=</code> to require an exact answer instead. Leave it empty to record cost without scoring.</p>
+<table class="cases"><thead><tr><th style="width:16%">ID</th><th style="width:44%">Question</th><th>Expected facts</th><th></th></tr></thead><tbody id="cases"></tbody></table>
+<p><button type="button" class="secondary" onclick="addCase()">Add a question</button></p>
+
+<details><summary>Limits</summary>
+<div class="grid"><div><label for="max-tokens">Output tokens per answer</label><input id="max-tokens" type="number" min="1"><p class="help">Longer answers are cut off and shown as cut off.</p></div>
+<div><label for="timeout">Timeout per call (seconds)</label><input id="timeout" type="number" min="1"></div>
+<div><label for="attempts">Attempts per question</label><input id="attempts" type="number" min="1" max="5"></div>
+<div><label for="stop-after">Stop after spending (USD, optional)</label><input id="stop-after" type="number" min="0" step="any"></div></div></details>
+<details id="json-details"><summary>Edit as JSON</summary><p class="help">The exact specification that will be sent. Edit it and press "Use this JSON" to load it into the form.</p><textarea id="spec-json" class="code"></textarea><p><button type="button" class="secondary" onclick="useJson()">Use this JSON</button></p></details>
+
+<p class="row" style="margin-top:1.2rem"><button id="start-run" onclick="startRun()">Start run</button><span class="muted" id="run-summary"></span></p>
+<p id="message" class="notice" hidden></p>
+</div>
+
+<div class="card"><h2>Recent runs</h2>
+{% if jobs %}<table><thead><tr><th>Run</th><th>Model</th><th>Suite</th><th>Progress</th><th>Status</th><th></th></tr></thead><tbody>
+{%- for job in jobs %}<tr><td><a href="/jobs/{{job.id}}">{{job.name or job.id[:8]}}</a></td><td>{{(job.provider ~ '/' ~ job.model) if job.model else ''}}</td><td>{{job.suite_id or ''}}</td><td>{{job.progress}} / {{job.total}}</td><td class="status {{job.state}}">{{job.state}}</td><td>{% if job.artifact_id %}<a href="/artifacts/{{job.artifact_id}}">Answers</a>{% endif %}</td></tr>{% endfor %}
+</tbody></table>{% else %}<p class="muted">No runs yet.</p>{% endif %}</div>
+
+<script>
+const TEMPLATES={{ run_templates|tojson }};
+let base=null, nameEdited=false;
+const $=id=>document.getElementById(id);
+function factsText(c){if(c.expected_text!=null)return '= '+c.expected_text;return (c.expected_facts||[]).map(f=>f.join(' | ')).join('\n');}
+function parseFacts(text){const t=text.trim();if(!t)return {};if(t.startsWith('='))return {expected_text:t.slice(1).trim()};return {expected_facts:t.split('\n').map(l=>l.split('|').map(s=>s.trim()).filter(Boolean)).filter(f=>f.length)};}
+function caseRow(c){const tr=document.createElement('tr');tr.innerHTML='<td><input class="cid" required></td><td><textarea class="cprompt" rows="2" required></textarea></td><td><textarea class="cfacts" rows="2"></textarea></td><td><button type="button" class="link" title="Remove this question">Remove</button></td>';tr.querySelector('.cid').value=c.case_id||'';tr.querySelector('.cprompt').value=c.prompt||'';tr.querySelector('.cfacts').value=factsText(c);tr.querySelector('button').onclick=()=>{tr.remove();count();};return tr;}
+function count(){const n=$('cases').children.length;$('case-count').textContent=n+' question'+(n===1?'':'s');}
+function addCase(){const n=$('cases').children.length+1;$('cases').appendChild(caseRow({case_id:'case-'+n}));count();$('cases').lastChild.querySelector('.cprompt').focus();}
+function loadSpec(spec){base=spec;$('suite').value=spec.suite_id||'';$('system').value=spec.system_prompt||'';$('cases').innerHTML='';(spec.cases||[]).forEach(c=>$('cases').appendChild(caseRow(c)));count();
+  const l=spec.limits||{};$('max-tokens').value=l.max_output_tokens??'';$('timeout').value=l.timeout_seconds??'';$('attempts').value=l.max_attempts??'';$('stop-after').value=l.stop_after_usd??'';
+  nameEdited=false;if(spec.provider&&spec.model)selectModel('run-model',spec.provider+'/'+spec.model);
+  const entry=(spec.pricing&&spec.pricing.entries||[]).find(e=>e.provider===spec.provider&&e.model===spec.model);if(entry){$('in-price').value=entry.input_per_million_usd;$('out-price').value=entry.output_per_million_usd;}
+  $('name').value=spec.name||'';showPrice();}
+async function loadStart(){const v=$('start').value;const msg=$('message');msg.hidden=true;try{if(v.startsWith('suite:')){loadSpec(await api('suites/'+encodeURIComponent(v.slice(6))));}else{loadSpec(JSON.parse(JSON.stringify(TEMPLATES.find(t=>t.id===v).spec)));}}catch(e){msg.hidden=false;msg.textContent='Could not load that suite: '+e.message;}}
+function specPrice(chosen){const p=base&&base.pricing;const e=p&&chosen&&(p.entries||[]).find(x=>x.provider===chosen.provider&&x.model===chosen.model);return e?{version:p.version,source:p.source||'',input:e.input_per_million_usd,output:e.output_per_million_usd,fromSuite:true}:null;}
+function showPrice(){const chosen=pickedModel('run-model');const price=specPrice(chosen)||pickedPrice('run-model');const line=$('price-line');$('manual-price').hidden=!!price||!chosen;
+  if(price){line.innerHTML='Priced at <strong>$'+price.input+'</strong> input and <strong>$'+price.output+'</strong> output per million tokens <span class="pill">'+price.version+'</span>'+(price.fromSuite?' <span class="help">(the suite\u2019s own prices)</span>':'');}
+  else if(chosen){const connected=[...$('run-model').querySelectorAll('optgroup option')].some(o=>o.value.startsWith(chosen.provider+'/'));line.textContent=connected?'No list price is known for this model: enter its prices so cost can be computed.':chosen.provider+' is not connected in this deployment, so this run would fail. Choose a model from the list, or connect '+chosen.provider+' on the Models page.';}
+  else line.textContent='';
+  if(!nameEdited&&chosen){const own=base&&chosen.id===base.provider+'/'+base.model;$('name').value=own&&base.name?base.name:chosen.model.split('/').pop();}}
+function buildSpec(){const chosen=pickedModel('run-model');if(!chosen)throw Error('Choose a model');
+  let price=specPrice(chosen)||pickedPrice('run-model');if(!price){const i=$('in-price').value,o=$('out-price').value;if(i===''||o==='')throw Error('Enter the input and output prices for '+chosen.id);price={version:'entered-'+new Date().toISOString().slice(0,10),source:'entered on the Run page',input:Number(i),output:Number(o)};}
+  const cases=[...$('cases').children].map(tr=>({case_id:tr.querySelector('.cid').value.trim(),prompt:tr.querySelector('.cprompt').value.trim(),...parseFacts(tr.querySelector('.cfacts').value)}));
+  if(!cases.length)throw Error('Add at least one question');const bad=cases.find(c=>!c.case_id||!c.prompt);if(bad)throw Error('Every question needs an ID and text');
+  const limits={...(base&&base.limits||{})};for(const [id,key] of [['max-tokens','max_output_tokens'],['timeout','timeout_seconds'],['attempts','max_attempts']]){if($(id).value!=='')limits[key]=Number($(id).value);}
+  if($('stop-after').value!=='')limits.stop_after_usd=$('stop-after').value;else delete limits.stop_after_usd;
+  return {suite_id:$('suite').value.trim(),name:$('name').value.trim()||chosen.model,kind:(base&&base.kind)||'prompt',provider:chosen.provider,model:chosen.model,system_prompt:$('system').value,cases,
+    pricing:{version:price.version,source:price.source||'',entries:[{provider:chosen.provider,model:chosen.model,input_per_million_usd:price.input,output_per_million_usd:price.output}]},limits};}
+function useJson(){const msg=$('message');try{loadSpec(JSON.parse($('spec-json').value));msg.hidden=true;}catch(e){msg.hidden=false;msg.textContent='That JSON could not be loaded: '+e.message;}}
+$('json-details').addEventListener('toggle',()=>{if($('json-details').open){try{$('spec-json').value=JSON.stringify(buildSpec(),null,2);}catch(e){$('spec-json').value=JSON.stringify(base,null,2);}}});
+async function startRun(){const msg=$('message');const button=$('start-run');button.disabled=true;try{const spec=buildSpec();if(!spec.suite_id)throw Error('Give the suite a name');const job=await api('jobs',spec);location.href='/jobs/'+job.job_id;}catch(e){msg.hidden=false;msg.textContent=e.message;button.disabled=false;}}
+$('start').addEventListener('change',loadStart);$('run-model').addEventListener('change',showPrice);$('run-model-other').addEventListener('input',showPrice);$('name').addEventListener('input',()=>{nameEdited=true;});
+loadStart();
+</script>{% endblock %}

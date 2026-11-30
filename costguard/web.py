@@ -6,6 +6,7 @@ or unreachable (a banner says so). The demo (COSTGUARD_DEMO=1) creates real runs
 
 import json
 import os
+from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -15,10 +16,9 @@ from urllib.parse import parse_qs
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import auth, db, providers
+from . import auth, catalog, db, providers, trace_store
 from .llm import LLMClient
 from .observability import tracer
-from .simulator import SCRIPTED_ANALYST
 
 # How each provider is enabled (shown on Connections; values are never displayed).
 PROVIDER_SETTINGS = {
@@ -33,6 +33,8 @@ router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.filters["money"] = lambda value: format(Decimal(str(value)), ".8f") if value is not None else "Unknown"
 templates.env.filters["pct"] = lambda value: f"{value}%" if value is not None else "n/a"
+templates.env.filters["ts"] = lambda value: (datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                                             if isinstance(value, (int, float)) else "")
 templates.env.globals["db_online"] = lambda: db.is_db_online()
 templates.env.globals["auth_enabled"] = auth.enabled
 root = Path(__file__).resolve().parent.parent
@@ -54,6 +56,24 @@ def _example_spec() -> str:
     name = ("support_suite/baseline.json" if "vertex" in LLMClient.configured_providers()
             else "experiment_baseline.json")
     return (root / "examples" / name).read_text()
+
+
+# Starting points offered on the Run page (saved suites are listed after these).
+RUN_TEMPLATES = (
+    ("support_suite/baseline.json", "Support bot: 16 customer questions with expected facts"),
+    ("experiment_baseline.json", "Quick check: 3 one-word questions (runs offline on the simulator)"),
+)
+
+
+def _run_templates() -> list[dict]:
+    items = []
+    for name, label in RUN_TEMPLATES:
+        try:
+            items.append({"id": f"example:{name}", "label": label,
+                          "spec": json.loads((root / "examples" / name).read_text())})
+        except (OSError, ValueError):
+            continue
+    return items
 
 
 def _example_pricing() -> str:
@@ -98,7 +118,10 @@ def logout():
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request):
     summary = _safe(lambda: db.get_dashboard_summary(limit=8), {})
+    connected = [name for name in providers.configured() if name != "simulator"]
     return templates.TemplateResponse(request, "dashboard.html", {
+        "connected": [catalog.PROVIDER_LABELS.get(name, name) for name in connected],
+        "analyst": _safe(db.get_analyst_settings, None),
         "jobs": summary.get("jobs", []), "reports": summary.get("reports", []),
         "artifacts": summary.get("artifacts", []), "investigations": summary.get("investigations", []),
         "demo_enabled": os.environ.get("COSTGUARD_DEMO") == "1",
@@ -108,26 +131,29 @@ def dashboard(request: Request):
 @router.get("/connections", response_class=HTMLResponse)
 def connections(request: Request):
     configured = providers.configured()
-    # Suggested analyst models: Vertex models priced in examples/pricing_vertex.json, each other
-    # configured provider's default model, and the scripted analyst (simulator).
-    suggestions = [f"vertex/{entry['model']}" for entry in
-                   json.loads((root / "examples" / "pricing_vertex.json").read_text())["entries"]
-                   ] if "vertex" in configured else []
-    suggestions += [f"{name}/{providers.DEFAULT_MODELS[name]}" for name in configured
-                    if name not in {"vertex", "simulator"}]
-    suggestions.append(f"simulator/{SCRIPTED_ANALYST}")
+    analyst = _safe(db.get_analyst_settings, None)
     return templates.TemplateResponse(request, "connections.html", {
-        "providers": [{"name": name, "configured": name in configured, "setting": PROVIDER_SETTINGS[name]}
-                      for name in providers.NAMES],
-        "suggestions": suggestions, "analyst": _safe(db.get_analyst_settings, None),
+        "providers": [{"name": name, "label": catalog.PROVIDER_LABELS.get(name, name), "configured": name in configured,
+                       "setting": PROVIDER_SETTINGS[name]}
+                      for name in sorted(providers.NAMES, key=lambda name: (name not in configured, name == "simulator"))],
+        "model_groups": catalog.groups("analyst"),
+        "analyst": analyst,
+        "analyst_id": f"{analyst['provider']}/{analyst['model']}" if analyst else None,
     })
+
+
+def _trace_view() -> dict:
+    view = trace_store.collected(limit=25)
+    return {"traces": view["traces"], "metrics": {**view["metrics"], "otlp_export": dict(tracer.export_stats)},
+            "trace_source": view["source"]}
 
 
 @router.get("/observability", response_class=HTMLResponse)
 def observability_page(request: Request):
     return templates.TemplateResponse(request, "observability.html", {
-        "traces": tracer.list_traces(limit=25), "metrics": tracer.get_metrics(),
-        "providers": LLMClient.configured_providers(),
+        **_trace_view(),
+        "providers": LLMClient.configured_providers(), "model_groups": catalog.groups(),
+        "otel_export": bool(os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")),
     })
 
 
@@ -155,9 +181,14 @@ def investigation_page(request: Request, investigation_id: str):
 
 
 @router.get("/experiments", response_class=HTMLResponse)
-def experiments(request: Request):
+def experiments(request: Request, suite: str | None = None):
+    run_templates = _run_templates()
+    # Start from the suite this deployment can run: the support bot on Vertex (GKE), else the
+    # offline quick check. ?suite= picks a saved suite instead.
+    default = run_templates[0]["id"] if "vertex" in providers.configured() else run_templates[-1]["id"]
     return templates.TemplateResponse(request, "experiments.html", {
-        "example": _example_spec(),
+        "run_templates": run_templates, "default_template": f"suite:{suite}" if suite else default,
+        "model_groups": catalog.groups(),
         "jobs": _safe(lambda: db.list_jobs(limit=25), []), "suites": _safe(db.list_suites, []),
     })
 
@@ -176,7 +207,16 @@ def reports(request: Request):
         "artifacts": _safe(lambda: db.list_artifacts(limit=30), []),
         "reports": _safe(lambda: db.list_comparisons(limit=30), []),
         "pricing": _example_pricing(),
+        "policy": _example_policy(),
     })
+
+
+def _example_policy() -> dict:
+    """The policy the CLI examples and the PR gate use, so the UI gates the same way by default."""
+    try:
+        return json.loads((root / "examples" / "policy.json").read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 @router.get("/reports/{report_id}", response_class=HTMLResponse)
@@ -184,7 +224,13 @@ def report_page(request: Request, report_id: str):
     report = _safe(lambda: db.get_comparison(report_id), None)
     if report is None:
         raise HTTPException(404, "report not found")
-    return templates.TemplateResponse(request, "report.html", {"saved": report})
+    sides = {}
+    for side in ("baseline", "candidate"):
+        artifact = _safe(lambda side=side: db.get_artifact(report["request"][f"{side}_id"]), None)
+        config = artifact.configuration if artifact else {}
+        sides[side] = {"id": report["request"][f"{side}_id"], "name": artifact.name if artifact else None,
+                       "model": f"{config['provider']}/{config['model']}" if config.get("model") else None}
+    return templates.TemplateResponse(request, "report.html", {"saved": report, "sides": sides})
 
 
 @router.get("/artifacts/{artifact_id}", response_class=HTMLResponse)
@@ -196,7 +242,8 @@ def artifact_page(request: Request, artifact_id: str):
 
 
 @router.get("/scenarios", response_class=HTMLResponse)
-def scenarios(request: Request):
+def scenarios(request: Request, artifact: str | None = None):
     return templates.TemplateResponse(request, "scenarios.html", {
-        "artifacts": _safe(lambda: db.list_artifacts(limit=30), []), "pricing": _example_pricing(),
+        "artifacts": _safe(lambda: db.list_artifacts(limit=30), []), "selected": artifact,
+        "price_options": [model for model in catalog.flat() if model["price"]],
     })

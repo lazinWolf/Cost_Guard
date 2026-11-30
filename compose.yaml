@@ -39,6 +39,8 @@ services:
       # Traces go to the Collector (profiles demo/otel); unset to disable the push.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT-http://otel-collector:4318}
       OTEL_SERVICE_NAME: costguard
+      # The Traces page reads every process's traces (API and runner) back from Jaeger.
+      JAEGER_QUERY_URL: ${JAEGER_QUERY_URL-http://jaeger:16686}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -56,6 +58,9 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://costguard:${POSTGRES_PASSWORD:-costguard-local}@postgres:5432/costguard
       <<: *providers
+      # Model calls of runs and investigations are traced here and exported like the app's.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT-http://otel-collector:4318}
+      OTEL_SERVICE_NAME: costguard
     depends_on:
       app:
         condition: service_healthy

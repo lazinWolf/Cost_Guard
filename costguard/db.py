@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, create_engine, select, text
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, create_engine, func, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, load_only, mapped_column
@@ -219,15 +219,18 @@ def list_artifacts(limit: int = 50, offset: int = 0) -> list[dict]:
         return cached
 
     with session_scope() as session:
+        config = ArtifactRow.payload["configuration"]
         stmt = (
-            select(ArtifactRow)
-            .options(load_only(ArtifactRow.id, ArtifactRow.suite_id, ArtifactRow.name, ArtifactRow.created_at))
+            select(ArtifactRow.id, ArtifactRow.suite_id, ArtifactRow.name, ArtifactRow.created_at,
+                   config["provider"].astext, config["model"].astext,
+                   func.jsonb_array_length(ArtifactRow.payload["cases"]))
             .order_by(ArtifactRow.created_at.desc(), ArtifactRow.id.desc())
             .limit(limit)
             .offset(offset)
         )
-        rows = session.scalars(stmt).all()
-        res = [{"id": r.id, "suite_id": r.suite_id, "name": r.name, "created_at": r.created_at.isoformat()} for r in rows]
+        res = [{"id": id_, "suite_id": suite_id, "name": name, "created_at": created.isoformat(),
+                "provider": provider, "model": model, "cases": cases}
+               for id_, suite_id, name, created, provider, model, cases in session.execute(stmt).all()]
         set_cached(cache_key, res)
         return res
 
@@ -316,8 +319,11 @@ def list_comparisons(limit: int = 50, offset: int = 0) -> list[dict]:
             .offset(offset)
         )
         rows = session.scalars(stmt).all()
+        ids = {r.baseline_id for r in rows} | {r.candidate_id for r in rows}
+        names = dict(session.execute(select(ArtifactRow.id, ArtifactRow.name).where(ArtifactRow.id.in_(ids))).all()) if ids else {}
         res = [{"id": r.id, "baseline_id": r.baseline_id, "candidate_id": r.candidate_id,
-                 "status": (r.report or {}).get("status"), "created_at": r.created_at.isoformat()} for r in rows]
+                "baseline_name": names.get(r.baseline_id), "candidate_name": names.get(r.candidate_id),
+                "status": (r.report or {}).get("status"), "created_at": r.created_at.isoformat()} for r in rows]
         set_cached(cache_key, res)
         return res
 
@@ -337,8 +343,12 @@ def get_job(job_id: str) -> dict | None:
 
 
 def _job_view(row: JobRow) -> dict:
+    spec = row.spec or {}
     return {"id": row.id, "state": row.state, "progress": row.progress, "total": row.total,
-            "artifact_id": row.artifact_id, "error": row.error}
+            "artifact_id": row.artifact_id, "error": row.error,
+            "name": spec.get("name"), "suite_id": spec.get("suite_id"),
+            "provider": spec.get("provider"), "model": spec.get("model"),
+            "created_at": row.created_at.isoformat() if row.created_at else None}
 
 
 def list_jobs(limit: int = 50) -> list[dict]:
@@ -350,7 +360,7 @@ def list_jobs(limit: int = 50) -> list[dict]:
     with session_scope() as session:
         stmt = (
             select(JobRow)
-            .options(load_only(JobRow.id, JobRow.state, JobRow.progress, JobRow.total, JobRow.artifact_id, JobRow.error, JobRow.created_at))
+            .options(load_only(JobRow.id, JobRow.state, JobRow.spec, JobRow.progress, JobRow.total, JobRow.artifact_id, JobRow.error, JobRow.created_at))
             .order_by(JobRow.created_at.desc())
             .limit(limit)
         )

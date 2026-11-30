@@ -10,6 +10,7 @@ from pydantic import Field, ValidationError
 from .economics import case_cost
 from .execution import ExecutionArtifact, ExperimentSpec
 from . import providers
+from .observability import tracer
 from .models import Schema
 
 PROMPT_VERSION = "economic-investigator:v1"
@@ -183,6 +184,13 @@ TOOLS = [
 ]
 
 
+def _finish_reason(data: dict) -> str | None:
+    choices = data.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices else None
+    reason = first.get("finish_reason") if isinstance(first, dict) else None
+    return reason if isinstance(reason, str) else None
+
+
 def investigate(question: str, settings: AnalystSettings, tools: EvidenceTools,
                 client: httpx.Client, progress: Callable = lambda result: None,
                 should_continue: Callable = lambda: True) -> dict:
@@ -212,21 +220,25 @@ def investigate(question: str, settings: AnalystSettings, tools: EvidenceTools,
         result.update(cost_usd=None, cost_known=False, known_cost_usd=str(spent))
         progress(result)
         seen_references = tools.references.copy()
-        try:
-            response = providers.post_chat(client, settings.provider, {
-                "model": providers.model_id(settings.provider, settings.model), "messages": messages,
-                "tools": TOOLS, "tool_choice": "auto", "max_tokens": settings.max_output_tokens,
-                "stream": False,
-            }, timeout=settings.timeout_seconds)
-            response.raise_for_status()
-            data = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
-            state, error = "failed", f"Analyst model request failed{f' (HTTP {status})' if status else ''}. Check Connections."
-            result["calls"][-1] = {"status": "error", "input_tokens": None, "output_tokens": None}
-            result.update(cost_usd=None, cost_known=False)
-            progress(result)
-            break
+        with tracer.start_span(f"llm:{settings.provider}:{settings.model}", kind="llm", attributes={
+                "provider": settings.provider, "model": settings.model, "role": "analyst",
+                "call": len(result["calls"]), "simulated": settings.provider == "simulator"}) as call_span:
+            try:
+                response = providers.post_chat(client, settings.provider, {
+                    "model": providers.model_id(settings.provider, settings.model), "messages": messages,
+                    "tools": TOOLS, "tool_choice": "auto", "max_tokens": settings.max_output_tokens,
+                    "stream": False,
+                }, timeout=settings.timeout_seconds)
+                response.raise_for_status()
+                data = response.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                state, error = "failed", f"Analyst model request failed{f' (HTTP {status})' if status else ''}. Check Connections."
+                call_span.status = "error"
+                result["calls"][-1] = {"status": "error", "input_tokens": None, "output_tokens": None}
+                result.update(cost_usd=None, cost_known=False)
+                progress(result)
+                break
         if not isinstance(data, dict):
             result["calls"][-1] = {"status": "error", "input_tokens": None, "output_tokens": None}
             result.update(cost_usd=None, cost_known=False)
@@ -248,6 +260,11 @@ def investigate(question: str, settings: AnalystSettings, tools: EvidenceTools,
                                "response_model": data.get("model"),
                                "cost_usd": str(amount) if known else None}
         result.update(cost_usd=str(spent) if known else None, cost_known=known, known_cost_usd=str(spent))
+        for key, value in (("prompt_tokens", input_tokens), ("completion_tokens", output_tokens),
+                           ("cost_usd", float(amount) if amount is not None else None),
+                           ("finish_reason", _finish_reason(data))):
+            if value is not None:
+                call_span.set_attribute(key, value)
         progress(result)
         if not known:
             error = "Analyst usage is missing; stopped to avoid unaccounted additional calls"

@@ -81,8 +81,15 @@ def _respond(request: httpx.Request) -> httpx.Response:
         message, finish = analyst_message(messages), "tool_calls"
         output = json.dumps(message["tool_calls"])
     else:
-        output = answer(messages)
-        message, finish = {"role": "assistant", "content": output}, "stop"
+        output, finish = answer(messages), "stop"
+        limit = body.get("max_tokens")
+        if isinstance(limit, int) and limit > 0 and sim_tokens(output) > limit:
+            # Like a provider at max_tokens: keep what fits and report finish_reason "length".
+            words = output.split()
+            while len(words) > 1 and sim_tokens(" ".join(words)) > limit:
+                words.pop()
+            output, finish = " ".join(words), "length"
+        message = {"role": "assistant", "content": output}
     usage = {"prompt_tokens": sim_tokens(prompt), "completion_tokens": sim_tokens(output)}
     usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
     return httpx.Response(200, json={"id": "simulated", "object": "chat.completion", "model": model,

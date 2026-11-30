@@ -15,6 +15,7 @@ from . import db, providers
 from .economics import case_cost
 from .execution import Call, CaseExecution, CaseInput, ExecutionArtifact, ExperimentSpec, Step
 from .investigation_worker import execute_investigation
+from .observability import tracer
 
 
 def _quality(answer: str, case: CaseInput) -> tuple[Decimal | None, str | None]:
@@ -26,6 +27,28 @@ def _quality(answer: str, case: CaseInput) -> tuple[Decimal | None, str | None]:
         return None, None
     passed = answer.strip().casefold() == case.expected_text.strip().casefold()
     return Decimal("1") if passed else Decimal("0"), "exact:v1"
+
+
+OUTPUT_TAG_CHARS = 2000  # answers are kept for review and the investigator, bounded per call
+
+
+def _record_call_span(span, spec: ExperimentSpec, call: Call, error: str | None) -> None:
+    """Trace attributes for one model call, named as LLMClient names them (Traces page, Jaeger)."""
+    entry = next((e for e in spec.pricing.entries if e.provider == call.provider and e.model == call.model), None)
+    cost = (float((Decimal(call.input_tokens) * entry.input_per_million_usd
+                   + Decimal(call.output_tokens) * entry.output_per_million_usd) / Decimal(1_000_000))
+            if entry and call.input_tokens is not None and call.output_tokens is not None else None)
+    attributes = {"simulated": call.provider == "simulator", "usage_source": call.usage_source,
+                  "prompt_tokens": call.input_tokens, "completion_tokens": call.output_tokens,
+                  "cost_usd": cost, "finish_reason": call.tags.get("finish_reason"),
+                  "truncated": call.tags.get("finish_reason") == "length", "suite_id": spec.suite_id,
+                  "run": spec.name}
+    for key, value in attributes.items():
+        if value is not None:
+            span.set_attribute(key, value)
+    if call.status != "ok":
+        span.status = "error"
+        span.set_attribute("error", error or "model call failed")
 
 
 def run_case(spec: ExperimentSpec, case: CaseInput, client: httpx.Client,
@@ -59,33 +82,46 @@ def run_case(spec: ExperimentSpec, case: CaseInput, client: httpx.Client,
                 input_tokens: int | None = None
                 output_tokens: int | None = None
                 call_status: Literal["ok", "error"] = "error"
-                try:
-                    response = providers.post_chat(client, spec.provider, {
-                        "model": providers.model_id(spec.provider, spec.model),
-                        "messages": [{"role": "system", "content": spec.system_prompt},
-                                     {"role": "user", "content": text}],
-                        "max_tokens": spec.limits.max_output_tokens,
-                        "stream": False,
-                    }, timeout=spec.limits.timeout_seconds)
-                    response.raise_for_status()
-                    data = response.json()
-                    answer = data["choices"][0]["message"]["content"] or ""
-                    input_tokens, output_tokens = providers.usage_tokens(spec.provider, data.get("usage"))
-                    if input_tokens is not None and output_tokens is not None:
-                        call_usage = providers.usage_source(spec.provider)
-                    else:
-                        input_tokens = output_tokens = None
-                    call_status = "ok"
-                    error = None
-                except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-                    error = f"model request failed: {type(exc).__name__}"
-                elapsed = Decimal(str(round((time.monotonic() - call_started) * 1000, 4)))
-                calls.append(Call(
-                    call_id=str(uuid4()), step_id=model_step, provider=spec.provider,
-                    model=spec.model, input_tokens=input_tokens,
-                    output_tokens=output_tokens, usage_source=call_usage,
-                    status=call_status, latency_ms=elapsed, attempt=attempt,
-                ))
+                tags: dict[str, str] = {}
+                with tracer.start_span(f"llm:{spec.provider}:{spec.model}", kind="llm",
+                                       attributes={"provider": spec.provider, "model": spec.model,
+                                                   "case_id": case.case_id, "attempt": attempt,
+                                                   "max_tokens": spec.limits.max_output_tokens}) as span:
+                    try:
+                        response = providers.post_chat(client, spec.provider, {
+                            "model": providers.model_id(spec.provider, spec.model),
+                            "messages": [{"role": "system", "content": spec.system_prompt},
+                                         {"role": "user", "content": text}],
+                            "max_tokens": spec.limits.max_output_tokens,
+                            "stream": False,
+                        }, timeout=spec.limits.timeout_seconds)
+                        response.raise_for_status()
+                        data = response.json()
+                        choice = data["choices"][0]
+                        answer = choice["message"]["content"] or ""
+                        tags["output"] = answer[:OUTPUT_TAG_CHARS]
+                        if len(answer) > OUTPUT_TAG_CHARS:
+                            tags["output_clipped"] = "true"
+                        if isinstance(choice.get("finish_reason"), str):
+                            # "length" means max_output_tokens cut the answer off.
+                            tags["finish_reason"] = choice["finish_reason"]
+                        input_tokens, output_tokens = providers.usage_tokens(spec.provider, data.get("usage"))
+                        if input_tokens is not None and output_tokens is not None:
+                            call_usage = providers.usage_source(spec.provider)
+                        else:
+                            input_tokens = output_tokens = None
+                        call_status = "ok"
+                        error = None
+                    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+                        error = f"model request failed: {type(exc).__name__}"
+                    elapsed = Decimal(str(round((time.monotonic() - call_started) * 1000, 4)))
+                    calls.append(Call(
+                        call_id=str(uuid4()), step_id=model_step, provider=spec.provider,
+                        model=spec.model, input_tokens=input_tokens,
+                        output_tokens=output_tokens, usage_source=call_usage,
+                        status=call_status, latency_ms=elapsed, attempt=attempt, tags=tags,
+                    ))
+                    _record_call_span(span, spec, calls[-1], error)
                 if call_status == "ok":
                     break
             steps[-1].latency_ms = sum((call.latency_ms for call in calls), Decimal("0"))
@@ -140,6 +176,40 @@ def spec_mismatches(spec: ExperimentSpec, artifact: ExecutionArtifact) -> list[s
     return reasons
 
 
+class _RunTrace:
+    """One trace per run: a root span for the run and one span per case (model calls nest inside)."""
+
+    def __init__(self, spec: ExperimentSpec, job_id: str | None = None):
+        self.spec, self.job_id = spec, job_id
+
+    def __enter__(self):
+        spec = self.spec
+        self._trace = tracer.start_trace(f"run {spec.name}", metadata={
+            "suite_id": spec.suite_id, "run": spec.name, "model": f"{spec.provider}/{spec.model}",
+            **({"job_id": self.job_id} if self.job_id else {})})
+        self._trace.__enter__()
+        self._root = tracer.start_span(f"run {spec.name}", kind="workflow", attributes={
+            "suite_id": spec.suite_id, "provider": spec.provider, "model": spec.model,
+            "cases": len(spec.cases), **({"job_id": self.job_id} if self.job_id else {})})
+        self._root.__enter__()
+        return self
+
+    def case(self, case: CaseInput, run):
+        with tracer.start_span(f"case {case.case_id}", kind="workflow", attributes={"case_id": case.case_id}) as span:
+            result = run()
+            span.set_attribute("case_status", result.status)
+            if result.quality_score is not None:
+                span.set_attribute("quality_score", float(result.quality_score))
+            if result.status == "error":
+                span.status = "error"
+            return result
+
+    def __exit__(self, *exc):
+        self._root.__exit__(*exc)
+        self._trace.__exit__(*exc)
+        return False
+
+
 def _artifact(spec: ExperimentSpec, cases: list[CaseExecution]) -> ExecutionArtifact:
     return ExecutionArtifact(
         artifact_id=uuid4(), suite_id=spec.suite_id, name=spec.name,
@@ -154,11 +224,11 @@ def execute_spec(spec: ExperimentSpec) -> ExecutionArtifact:
     """
     cases: list[CaseExecution] = []
     spent = Decimal("0")
-    with providers.open_client(spec.provider) as client:
+    with providers.open_client(spec.provider) as client, _RunTrace(spec) as trace:
         for input_case in spec.cases:
             if spec.limits.stop_after_usd is not None and spent >= spec.limits.stop_after_usd:
                 break
-            case = run_case(spec, input_case, client)
+            case = trace.case(input_case, lambda: run_case(spec, input_case, client))
             cases.append(case)
             amount = case_cost(case, spec.pricing)
             if amount is None and spec.limits.stop_after_usd is not None:
@@ -189,7 +259,7 @@ def execute_job(job_id: str, spec: ExperimentSpec) -> str:
     heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
     heartbeat_thread.start()
     try:
-        with client:
+        with client, _RunTrace(spec, job_id) as trace:
             for input_case in spec.cases:
                 job = db.get_job(job_id)
                 if job is None or job["state"] == "cancelled":
@@ -198,8 +268,9 @@ def execute_job(job_id: str, spec: ExperimentSpec) -> str:
                     db.update_job(job_id, state="interrupted", error="configured spend threshold reached")
                     break
                 db.update_job(job_id, progress=len(cases))
-                case = run_case(spec, input_case, client,
-                                should_continue=lambda: (db.get_job(job_id) or {}).get("state") == "running")
+                case = trace.case(input_case, lambda: run_case(
+                    spec, input_case, client,
+                    should_continue=lambda: (db.get_job(job_id) or {}).get("state") == "running"))
                 cases.append(case)
                 amount = case_cost(case, spec.pricing)
                 if amount is not None:
@@ -234,6 +305,8 @@ def _log(event: str, **fields) -> None:
 
 
 def work_forever() -> None:
+    from .observability import PROCESS
+    PROCESS["name"] = "runner"
     while True:
         try:
             claimed = db.claim_job()

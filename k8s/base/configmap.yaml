@@ -8,4 +8,6 @@ data:
   OTEL_SERVICE_NAME: "costguard"
   # Base OTLP/HTTP endpoint; CostGuard appends /v1/traces.
   OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector:4318"
+  # The Traces page reads every pod's traces (API replicas and the runner) back from Jaeger.
+  JAEGER_QUERY_URL: "http://jaeger:16686"
   COSTGUARD_DEMO: "0"
