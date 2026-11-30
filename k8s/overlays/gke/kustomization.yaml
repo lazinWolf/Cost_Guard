@@ -29,6 +29,13 @@ patches:
         # example gemini-3.8-flash) need VERTEX_LOCATION=global.
         VERTEX_PROJECT: PROJECT_ID
         VERTEX_LOCATION: global
+  - target:
+      kind: ConfigMap
+      name: costguard-config
+    patch: |-
+      # No gateway is deployed here; leaving the base's GATEWAY_URL would offer an unreachable one.
+      - op: remove
+        path: /data/GATEWAY_URL
   - patch: |-
       apiVersion: apps/v1
       kind: Deployment

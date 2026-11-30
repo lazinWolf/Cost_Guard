@@ -252,6 +252,22 @@ class LLMClient:
 
     # -- provider selection and execution -------------------------------------------------
 
+    @classmethod
+    def configured_providers(cls) -> List[str]:
+        """Providers this deployment can actually reach (the UI offers only these)."""
+        names: List[str] = [SIMULATOR]
+        names += [name for name in PROVIDERS if cls._key(name)]
+        try:
+            VertexConfig.from_env()
+            names.append("vertex")
+        except VertexError:
+            pass
+        if os.environ.get("OLLAMA_BASE_URL"):
+            names.append("ollama")
+        if os.environ.get("GATEWAY_URL"):
+            names.append("gateway")
+        return names
+
     @staticmethod
     def _key(provider: str) -> Optional[str]:
         return next((os.environ[name] for name in PROVIDERS[provider][1] if os.environ.get(name)), None)
