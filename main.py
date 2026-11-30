@@ -54,7 +54,7 @@ async def database_unavailable(request: Request, exc: Exception):
 
 # Health checks, telemetry reads and status polling would otherwise evict real traces.
 UNTRACED_PREFIXES = ("/health", "/api/v1/ready", "/api/v1/observability", "/observability", "/static", "/favicon")
-UNTRACED_POLLING = ("/api/v1/jobs/", "/api/v1/investigations/")
+UNTRACED_POLLING = ("/api/v1/jobs/", "/api/v1/investigations/", "/api/v1/activity", "/login")
 
 
 def _traced(request: Request) -> bool:
