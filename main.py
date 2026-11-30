@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError
 
 from costguard import ComparisonReport, ComparisonRequest, compare_workloads
+from costguard import auth
 from costguard.api import router
 from costguard.observability import extract_w3c_trace_context, inject_w3c_trace_context, tracer
 from costguard.web import router as web_router
@@ -87,6 +88,10 @@ async def otel_tracing_middleware(request: Request, call_next):
                 response.headers[key] = value
             return response
 
+
+# Registered last, so they run first: sign-in is checked before tracing or any route.
+app.middleware("http")(auth.require_login)
+app.middleware("http")(auth.security_headers)
 
 app.include_router(router)
 app.include_router(web_router)
