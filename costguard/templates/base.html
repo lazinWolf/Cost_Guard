@@ -40,6 +40,11 @@
     .metric { font-size: 1.6rem; font-weight: 700; } pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f2f6f2; padding: 1rem; border-radius: 8px; }
     .notice { padding: .8rem; border-radius: 7px; margin: 1rem 0; background: #e5efe9; }
     .row { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; }
+    .now { padding: .8rem 1rem; border-radius: 8px; background: #eef6f1; border: 1px solid #cfe2d7; }
+    .spinner { display: inline-block; width: .85rem; height: .85rem; border: 2px solid #9fd3b5; border-top-color: #176a50; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; margin-right: .25rem; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #activity { background: #fdf3dc; border-bottom: 1px solid #ecd08a; padding: .45rem 2rem; font-size: .92rem; color: #4d3a00; }
+    #activity a { color: #4d3a00; font-weight: 600; } #activity .sep { opacity: .5; margin: 0 .5rem; }
   </style>
   <script>
     // Shared helpers for the model picker (templates/_macros.html) and API calls.
@@ -56,4 +61,15 @@
   <a href="{{href}}"{% if (href == "/" and path == "/") or (href != "/" and path.startswith(match[0])) or (match|length > 1 and (path.startswith(match[1]) or path.startswith(match[2]))) %} class="active" aria-current="page"{% endif %}>{{label}}</a>
   {%- endfor %}
   <a href="/docs" class="muted-link">API</a>
-</nav>{% if auth_enabled() and request.url.path != "/login" %}<form method="post" action="/logout" style="margin-left:auto"><button type="submit">Sign out</button></form>{% endif %}</header><main>{% if not db_online() %}<div class="notice" role="alert"><strong>Database unavailable.</strong> Saved runs, reports and jobs cannot be shown or created until Postgres is reachable (check <code>DATABASE_URL</code>). Nothing on this page is placeholder data.</div>{% endif %}{% block content %}{% endblock %}</main></body></html>
+</nav>{% if auth_enabled() and request.url.path != "/login" %}<form method="post" action="/logout" style="margin-left:auto"><button type="submit">Sign out</button></form>{% endif %}</header>
+{% if request.url.path != "/login" %}<div id="activity" hidden></div>
+<script>
+// What CostGuard is working on right now, on every page: queued or running runs and investigations.
+(function(){const bar=document.getElementById('activity');const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  async function refresh(){let busy=false;try{const r=await fetch('/api/v1/activity');if(r.ok){const a=await r.json();const items=[];
+    for(const j of a.jobs)items.push((j.state==='queued'?'Waiting to run ':'<span class="spinner"></span>Running ')+'<a href="/jobs/'+j.id+'">'+esc(j.name||j.id.slice(0,8))+'</a> on '+esc(j.provider+'/'+j.model)+': '+j.progress+' of '+j.total+' questions');
+    for(const i of a.investigations)items.push((i.state==='queued'?'Waiting to investigate ':'<span class="spinner"></span>Investigating ')+'<a href="/investigations/'+i.id+'">'+esc(i.question.slice(0,60))+'…</a> (analyst call '+i.calls+(i.max_calls?' of '+i.max_calls:'')+')');
+    busy=items.length>0;bar.innerHTML=busy?'<strong>CostGuard is working:</strong> '+items.join('<span class="sep">|</span>'):'';bar.hidden=!busy;}}catch(e){}
+    setTimeout(refresh,busy?2000:10000);}
+  refresh();})();
+</script>{% endif %}<main>{% if not db_online() %}<div class="notice" role="alert"><strong>Database unavailable.</strong> Saved runs, reports and jobs cannot be shown or created until Postgres is reachable (check <code>DATABASE_URL</code>). Nothing on this page is placeholder data.</div>{% endif %}{% block content %}{% endblock %}</main></body></html>

@@ -195,10 +195,13 @@ def experiments(request: Request, suite: str | None = None):
 
 @router.get("/jobs/{job_id}", response_class=HTMLResponse)
 def job_page(request: Request, job_id: str):
-    job = _safe(lambda: db.get_job(job_id), None)
+    job = _safe(lambda: db.get_job(job_id, live=True), None)
     if job is None:
         raise HTTPException(404, "job not found")
-    return templates.TemplateResponse(request, "job.html", {"job": job})
+    spec = _safe(lambda: db.get_job_spec(job_id), None) or {}
+    price = next((entry for entry in (spec.get("pricing") or {}).get("entries", [])
+                  if entry.get("provider") == spec.get("provider") and entry.get("model") == spec.get("model")), None)
+    return templates.TemplateResponse(request, "job.html", {"job": job, "spec": spec, "price": price})
 
 
 @router.get("/reports", response_class=HTMLResponse)

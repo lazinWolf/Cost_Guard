@@ -73,7 +73,7 @@ function buildSpec(){const chosen=pickedModel('run-model');if(!chosen)throw Erro
     pricing:{version:price.version,source:price.source||'',entries:[{provider:chosen.provider,model:chosen.model,input_per_million_usd:price.input,output_per_million_usd:price.output}]},limits};}
 function useJson(){const msg=$('message');try{loadSpec(JSON.parse($('spec-json').value));msg.hidden=true;}catch(e){msg.hidden=false;msg.textContent='That JSON could not be loaded: '+e.message;}}
 $('json-details').addEventListener('toggle',()=>{if($('json-details').open){try{$('spec-json').value=JSON.stringify(buildSpec(),null,2);}catch(e){$('spec-json').value=JSON.stringify(base,null,2);}}});
-async function startRun(){const msg=$('message');const button=$('start-run');button.disabled=true;try{const spec=buildSpec();if(!spec.suite_id)throw Error('Give the suite a name');const job=await api('jobs',spec);location.href='/jobs/'+job.job_id;}catch(e){msg.hidden=false;msg.textContent=e.message;button.disabled=false;}}
+async function startRun(){const msg=$('message');const button=$('start-run');button.disabled=true;button.textContent='Queuing the run…';try{const spec=buildSpec();if(!spec.suite_id)throw Error('Give the suite a name');const job=await api('jobs',spec);location.href='/jobs/'+job.job_id;}catch(e){msg.hidden=false;msg.textContent=e.message;button.disabled=false;button.textContent='Start run';}}
 $('start').addEventListener('change',loadStart);$('run-model').addEventListener('change',showPrice);$('run-model-other').addEventListener('input',showPrice);$('name').addEventListener('input',()=>{nameEdited=true;});
 loadStart();
 </script>{% endblock %}

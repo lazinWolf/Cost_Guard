@@ -237,6 +237,23 @@ def execute_spec(spec: ExperimentSpec) -> ExecutionArtifact:
     return _artifact(spec, cases)
 
 
+LIVE_ANSWER_CHARS = 600
+SUCCESS_SCORE = Decimal("0.70")  # ComparisonPolicy's default success threshold
+
+
+def _live_entry(case: CaseExecution, prompt: str, pricing) -> dict:
+    """One answered question as the job page shows it while the run is still going."""
+    call = case.calls[-1] if case.calls else None
+    answer = (call.tags.get("output", "") if call else "")[:LIVE_ANSWER_CHARS]
+    cost = case_cost(case, pricing)
+    return {"case_id": case.case_id, "prompt": prompt[:300], "status": case.status, "answer": answer,
+            "finish_reason": call.tags.get("finish_reason") if call else None,
+            "score": case.quality_score,
+            "correct": None if case.quality_score is None else case.quality_score >= SUCCESS_SCORE,
+            "input_tokens": call.input_tokens if call else None, "output_tokens": call.output_tokens if call else None,
+            "cost_usd": cost, "latency_ms": case.latency_ms, "attempts": len(case.calls)}
+
+
 def execute_job(job_id: str, spec: ExperimentSpec) -> str:
     try:
         client = providers.open_client(spec.provider)
@@ -245,6 +262,7 @@ def execute_job(job_id: str, spec: ExperimentSpec) -> str:
         return job_id
     cases: list[CaseExecution] = []
     spent = Decimal("0")
+    live: dict = {"current": None, "done": [], "spent_usd": "0", "spend_known": True}
     heartbeat_stop = threading.Event()
 
     def heartbeat():
@@ -267,7 +285,9 @@ def execute_job(job_id: str, spec: ExperimentSpec) -> str:
                 if spec.limits.stop_after_usd is not None and spent >= spec.limits.stop_after_usd:
                     db.update_job(job_id, state="interrupted", error="configured spend threshold reached")
                     break
-                db.update_job(job_id, progress=len(cases))
+                live["current"] = {"case_id": input_case.case_id, "prompt": input_case.prompt[:300],
+                                   "index": len(cases) + 1, "started_at": time.time()}
+                db.update_job(job_id, progress=len(cases), live=live)
                 case = trace.case(input_case, lambda: run_case(
                     spec, input_case, client,
                     should_continue=lambda: (db.get_job(job_id) or {}).get("state") == "running"))
@@ -275,7 +295,11 @@ def execute_job(job_id: str, spec: ExperimentSpec) -> str:
                 amount = case_cost(case, spec.pricing)
                 if amount is not None:
                     spent += amount
-                db.update_job(job_id, progress=len(cases))
+                else:
+                    live["spend_known"] = False
+                live.update(current=None, spent_usd=str(spent))
+                live["done"].append(_live_entry(case, input_case.prompt, spec.pricing))
+                db.update_job(job_id, progress=len(cases), live=live)
                 if amount is None and spec.limits.stop_after_usd is not None:
                     db.update_job(job_id, state="interrupted",
                                   error="spend threshold cannot be enforced without usage")
@@ -283,6 +307,12 @@ def execute_job(job_id: str, spec: ExperimentSpec) -> str:
                 if case.status == "cancelled":
                     break
     finally:
+        if live["current"] is not None:  # stopped mid-question (cancelled or an error)
+            live["current"] = None
+            try:
+                db.update_job(job_id, live=live)
+            except Exception:
+                pass
         heartbeat_stop.set()
         heartbeat_thread.join(timeout=1)
     if not cases:
