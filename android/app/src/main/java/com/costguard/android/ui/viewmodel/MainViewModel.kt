@@ -74,7 +74,13 @@ class MainViewModel : ViewModel() {
     }
 
     fun updateServerUrl(url: String) {
-        ApiClient.updateBaseUrl(url)
+        try {
+            ApiClient.updateBaseUrl(url.trim())
+        } catch (e: IllegalArgumentException) {
+            // Retrofit rejects malformed base URLs; keep the previous server and say why.
+            _uiState.value = _uiState.value.copy(errorMessage = "Invalid server URL: ${e.localizedMessage}")
+            return
+        }
         loadData()
     }
 }

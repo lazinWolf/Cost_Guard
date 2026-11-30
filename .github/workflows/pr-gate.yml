@@ -38,14 +38,19 @@ jobs:
 
       - name: Measure base and head
         id: measure
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          (cd head && python -m costguard measure --name "head ${GITHUB_SHA::7}" --output ../candidate.json)
-          if (cd base && python -m costguard measure --name base --output ../baseline.json); then
-            echo "baseline=true" >> "$GITHUB_OUTPUT"
-          else
+          # Skip only while bootstrapping: a base commit that predates the workload file has
+          # nothing to compare against. Any other measurement failure fails the check.
+          if [ ! -f base/costguard.workload.json ]; then
             echo "baseline=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::The base commit cannot measure the workload (no 'costguard measure'); the gate is skipped."
+            echo "::warning::The base commit has no costguard.workload.json; the gate is skipped for this PR."
+          else
+            (cd base && python -m costguard measure --name base --output ../baseline.json)
+            echo "baseline=true" >> "$GITHUB_OUTPUT"
           fi
+          (cd head && python -m costguard measure --name "head ${HEAD_SHA::7}" --output ../candidate.json)
           for f in policy pricing; do
             if [ -f "base/examples/$f.json" ]; then cp "base/examples/$f.json" "$f.json"
             else cp "head/examples/$f.json" "$f.json"; echo "::warning::examples/$f.json taken from the PR head (absent at base)."; fi
@@ -55,13 +60,16 @@ jobs:
         id: gate
         if: steps.measure.outputs.baseline == 'true'
         run: |
+          # The verdict comes from the base commit's engine, so a PR cannot change how it is judged.
+          # (The PR's own code still produces its measurement: this guards against honest
+          # regressions, not a hostile PR; branch protection and review cover that.)
           set +e
-          (cd head && python -m costguard gate --baseline ../baseline.json --candidate ../candidate.json \
+          (cd base && python -m costguard gate --baseline ../baseline.json --candidate ../candidate.json \
             --pricing ../pricing.json --policy ../policy.json --monthly-requests 250000 \
             --json-output ../report.json --markdown-output ../report.md)
           code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
-          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          [ -f report.md ] && cat report.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Comment on pull request
         # Fork PRs get a read-only token; the job summary still carries the report.
@@ -74,7 +82,7 @@ jobs:
           script: |
             const fs = require('fs');
             const marker = '<!-- costguard-gate -->';
-            const body = `${marker}\n${fs.readFileSync('report.md', 'utf8')}\n<sub>Commit ${context.sha.slice(0, 7)} · exit code ${{ steps.gate.outputs.exit_code }} (0 pass, 1 fail, 2 inconclusive)</sub>`;
+            const body = `${marker}\n${fs.readFileSync('report.md', 'utf8')}\n<sub>Commit ${'${{ github.event.pull_request.head.sha }}'.slice(0, 7)} · exit code ${{ steps.gate.outputs.exit_code }} (0 pass, 1 fail, 2 inconclusive)</sub>`;
             const { owner, repo } = context.repo;
             const issue_number = context.issue.number;
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });

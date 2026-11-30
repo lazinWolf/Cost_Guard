@@ -16,8 +16,11 @@ oc project "$PROJECT" >/dev/null 2>&1 || oc new-project "$PROJECT"
 echo "[*] ImageStream and BuildConfig"
 oc apply -n "$PROJECT" -f openshift/buildconfig.yaml
 
-echo "[*] Building the image from the working tree"
-oc start-build costguard-build -n "$PROJECT" --from-dir=. --follow --wait
+echo "[*] Building the image from the committed tree (git archive HEAD: no .env, .venv or .git)"
+src=$(mktemp -d)
+trap 'rm -rf "$src"' EXIT
+git archive HEAD | tar -x -C "$src"
+oc start-build costguard-build -n "$PROJECT" --from-dir="$src" --follow --wait
 
 echo "[*] Application manifests"
 oc apply -n "$PROJECT" -k k8s

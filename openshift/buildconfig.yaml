@@ -14,11 +14,9 @@ metadata:
   labels:
     app: costguard
 spec:
+  # Binary: deploy.sh uploads a clean export of the current commit (oc start-build --from-dir).
   source:
-    type: Git
-    git:
-      uri: "https://github.com/NishchayVashishtha/Cost_Guard.git"
-      ref: "main"
+    type: Binary
   strategy:
     type: Docker
     dockerStrategy:
@@ -27,5 +25,3 @@ spec:
     to:
       kind: ImageStreamTag
       name: "costguard:latest"
-  triggers:
-    - type: ConfigChange

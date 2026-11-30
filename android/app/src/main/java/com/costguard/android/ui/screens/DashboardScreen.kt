@@ -1,6 +1,5 @@
 package com.costguard.android.ui.screens
 
-import com.costguard.android.data.model.orNa
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -64,6 +63,16 @@ fun DashboardScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            state.errorMessage?.let { message ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFECEF)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(message, modifier = Modifier.padding(14.dp), fontSize = 13.sp, color = AccentRose)
+                }
+            }
+
             // Policy Regression Banner if alerts exist
             if (state.alerts.isNotEmpty()) {
                 Card(
