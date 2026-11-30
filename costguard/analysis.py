@@ -86,12 +86,11 @@ def _paired_quality(
 ) -> tuple[MetricComparison | None, int]:
     baseline = {run.case_id: run for run in request.baseline.runs}
     candidate = {run.case_id: run for run in request.candidate.runs}
-    paired = [
-        (baseline[case_id].quality_score, candidate[case_id].quality_score)
-        for case_id in sorted(baseline)
-        if baseline[case_id].quality_score is not None
-        and candidate[case_id].quality_score is not None
-    ]
+    paired: list[tuple[Decimal, Decimal]] = []
+    for case_id in sorted(baseline):
+        left, right = baseline[case_id].quality_score, candidate[case_id].quality_score
+        if left is not None and right is not None:
+            paired.append((left, right))
     if not paired:
         return None, 0
     return (
@@ -192,7 +191,7 @@ def _calculate_outcome_economics(
     if delta_success > 0 and delta_total_cost > 0:
         marginal = _round(delta_total_cost / Decimal(delta_success), MONEY_PRECISION)
 
-    if cand_ecso is None or base_ecso is None:
+    if cand_ecso is None or base_ecso is None or cost_per_success_comp is None:
         side = "candidate" if cand_ecso is None else "baseline"
         summary = f"ECSO is undefined because the {side} produced no successful tasks."
     elif cand_ecso > base_ecso:
@@ -237,16 +236,10 @@ def _exact_outcome(workload: Workload, costs: dict[str, Decimal], threshold: Dec
 
 
 def _outcome_policy(
-    policy: ComparisonPolicy, outcome: OutcomeEconomics, exact: tuple[dict, dict] | None = None,
+    policy: ComparisonPolicy, outcome: OutcomeEconomics, exact: tuple[dict, dict],
 ) -> tuple[list[str], list[str]]:
-    """Evaluate the ECSO, success-rate and wasted-spend limits."""
+    """Evaluate the ECSO, success-rate and wasted-spend limits against unrounded figures."""
     base, cand = outcome.baseline, outcome.candidate
-    if exact is None:
-        exact = tuple({
-            "ecso": side.cost_per_successful_task_usd,
-            "success_rate": side.success_rate_percent,
-            "wasted_percent": side.wasted_spend_percent,
-        } for side in (base, cand))
     exact_base, exact_cand = exact
     unscored = base.unscored_tasks + cand.unscored_tasks
     if unscored and policy.unscored_tasks == "inconclusive":
@@ -296,8 +289,8 @@ def _policy_result(
     baseline_cost: Decimal,
     candidate_cost: Decimal,
     quality: MetricComparison | None,
-    outcome: OutcomeEconomics | None = None,
-    exact_outcome: tuple[dict, dict] | None = None,
+    outcome: OutcomeEconomics,
+    exact_outcome: tuple[dict, dict],
 ) -> PolicyResult:
     policy = request.policy
     if policy is None or not policy.has_limits():
@@ -329,7 +322,7 @@ def _policy_result(
             f"${policy.max_candidate_cost_per_request_usd} per request"
         )
 
-    if outcome is not None and any(getattr(policy, name) is not None for name in OUTCOME_LIMIT_FIELDS):
+    if any(getattr(policy, name) is not None for name in OUTCOME_LIMIT_FIELDS):
         violations_, unknowns_ = _outcome_policy(policy, outcome, exact_outcome)
         violations += violations_
         unknowns += unknowns_

@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 from math import ceil
+from typing import TypeVar
 
 from pydantic import Field
 
@@ -20,6 +21,9 @@ from .models import (
     Workload,
     WorkloadRun,
 )
+
+
+T = TypeVar("T")
 
 
 class ComparisonDetails(Schema):
@@ -184,7 +188,8 @@ def compare_artifacts(
             policy=economic_policy,
             monthly_requests=monthly_requests,
         ))
-        p95_cost = _compare(_p95(baseline_costs), _p95(candidate_costs), Decimal("0.00000001"))
+        p95_cost = _compare(_p95(_observed(baseline_costs)), _p95(_observed(candidate_costs)),
+                            Decimal("0.00000001"))
         p95_latency = _compare(
             _p95([case.latency_ms for case in baseline.cases]),
             _p95([case.latency_ms for case in candidate.cases]),
@@ -248,6 +253,17 @@ def compare_artifacts(
     )
 
 
+def _observed_one(value: T | None) -> T:
+    # Only comparable evidence reaches here: missing usage and unpriced models were ruled out.
+    if value is None:
+        raise ValueError("incomplete evidence passed the completeness check")
+    return value
+
+
+def _observed(values: list[T | None]) -> list[T]:
+    return [_observed_one(value) for value in values]
+
+
 def _to_workload_run(case: CaseExecution, evaluator: str | None, pricing: PricingCatalog) -> WorkloadRun:
     quality = case.quality_score if case.evaluator and case.evaluator == evaluator else None
     return WorkloadRun(
@@ -255,8 +271,8 @@ def _to_workload_run(case: CaseExecution, evaluator: str | None, pricing: Pricin
         calls=[ModelCall(
             provider=call.provider,
             model=call.model,
-            input_tokens=call.input_tokens,
-            output_tokens=call.output_tokens,
+            input_tokens=_observed_one(call.input_tokens),
+            output_tokens=_observed_one(call.output_tokens),
         ) for call in case.calls],
         latency_ms=case.latency_ms,
         quality_score=quality,

@@ -7,6 +7,7 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, create_engine, select, text
@@ -34,7 +35,7 @@ def _init_engine(url: str):
 engine = _init_engine(database_url())
 
 # High-speed in-memory query cache & DB circuit-breaker
-_query_cache: dict[str, tuple[float, any]] = {}
+_query_cache: dict[str, tuple[float, Any]] = {}
 _CACHE_TTL_SECONDS: float = 3.0
 _last_db_check: float = 0.0
 _is_db_online: bool = True
@@ -53,7 +54,7 @@ def get_cached(key: str):
     return None
 
 
-def set_cached(key: str, val: any):
+def set_cached(key: str, val: Any):
     _query_cache[key] = (time.time(), val)
 
 

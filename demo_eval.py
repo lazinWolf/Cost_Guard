@@ -11,7 +11,6 @@ Demonstrates:
 """
 
 import json
-from decimal import Decimal
 from costguard.economics import compare_workloads
 from costguard.models import ComparisonRequest
 from costguard.observability import tracer
@@ -50,7 +49,7 @@ def main():
 
     # 2. Run Economic Engine inside Observability Trace
     print("\n[*] Executing CostGuard Economic Engine & Observability Tracer...")
-    with tracer.start_trace("midsem_evaluation_workload") as trace:
+    with tracer.start_trace("midsem_evaluation_workload"):
         with tracer.start_span("economic_engine_compare", kind="workflow") as comp_span:
             request = ComparisonRequest.model_validate(data)
             report = compare_workloads(request)
@@ -77,8 +76,8 @@ def main():
     print("\n" + "=" * 72)
     print("  QUANTITATIVE EVALUATION RESULTS (Baseline vs Candidate)")
     print("=" * 72)
-    print(f"  Metric                             Baseline        Candidate       Delta (%)")
-    print(f"  ---------------------------------------------------------------------------")
+    print("  Metric                             Baseline        Candidate       Delta (%)")
+    print("  ---------------------------------------------------------------------------")
     print(f"  Cost per Request ($)               ${cost_base:<14.4f} ${cost_cand:<14.4f} +{cost_delta:.1f}%")
     print(f"  Mean Latency (ms)                  {lat_base:<15.1f} {lat_cand:<15.1f} +{lat_delta:.1f}%")
     print(f"  Quality Score (0-1)                {q_base:<15.2f} {q_cand:<15.2f} +{q_delta:.1f}%")
@@ -92,11 +91,11 @@ def main():
     # 4. CI/CD Policy Gate Decision
     print("\n[+] CI/CD REGRESSION GATE DECISION:")
     if report.policy.status == "fail":
-        print(f"    >>> STATUS: [ FAILED ] (Exit Code 1 -> Blocks CI/CD Merge)")
+        print("    >>> STATUS: [ FAILED ] (Exit Code 1 -> Blocks CI/CD Merge)")
         for v in report.policy.violations:
             print(f"    >>> VIOLATION: {v}")
     else:
-        print(f"    >>> STATUS: [ PASSED ] (Exit Code 0 -> Safe to Merge)")
+        print("    >>> STATUS: [ PASSED ] (Exit Code 0 -> Safe to Merge)")
 
     # 5. Root-cause analysis is done by the bounded investigator over a saved comparison
     print("\n[+] ROOT CAUSE: largest observed increases (from the engine, not a model):")

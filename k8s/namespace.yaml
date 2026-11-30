@@ -1,7 +1,0 @@
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: costguard
-  labels:
-    app.kubernetes.io/name: costguard
-    app.kubernetes.io/part-of: ai-devops

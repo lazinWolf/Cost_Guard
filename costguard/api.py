@@ -16,9 +16,7 @@ from .analysis import _compare, _mean
 from .economics import case_cost, compare_artifacts
 from .execution import ExecutionArtifact, ExperimentSpec
 from .investigation import AnalystSettings, InvestigationInput
-from .llm import DEFAULT_MODELS, SIMULATOR, LLMError, default_llm_client
-
-KNOWN_PROVIDERS = frozenset(DEFAULT_MODELS)
+from .llm import SIMULATOR, LLMError, ProviderName, default_llm_client
 from .models import ComparisonPolicy, PricingCatalog, Schema
 from .observability import tracer
 
@@ -68,7 +66,8 @@ def start_investigation(data: InvestigationInput):
         raise HTTPException(404, "comparison not found")
     source = db.source_experiment(saved["request"]["candidate_id"])
     artifact = db.get_artifact(saved["request"]["candidate_id"])
-    if source and ({case.case_id for case in source.cases} != {case.case_id for case in artifact.cases}
+    if source and (artifact is None
+                   or {case.case_id for case in source.cases} != {case.case_id for case in artifact.cases}
                    or source.suite_id != artifact.suite_id):
         source = None
     return {"investigation_id": db.create_investigation(data.report_id, data.question,
@@ -151,7 +150,7 @@ def gateway_status():
             models = response.json().get("data", [])
         return {"status": "connected", "models": [m.get("id") for m in models],
                 "settings_url": os.environ.get("BIFROST_PUBLIC_URL", "http://localhost:8080")}
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx.HTTPError, ValueError):
         return {"status": "unavailable", "models": [], "settings_url": os.environ.get("BIFROST_PUBLIC_URL", "http://localhost:8080")}
 
 
@@ -279,9 +278,11 @@ def scenario(data: ScenarioInput):
         if unpriced:
             return {"status": "inconclusive",
                     "reason": f"the {label} pricing has no price for {', '.join(unpriced)}"}
-    original = [case_cost(case, saved.pricing) for case in saved.cases]
-    hypothetical = [case_cost(case, data.pricing) for case in saved.cases]
-    if any(cost is None for cost in original + hypothetical):
+    original_costs = [case_cost(case, saved.pricing) for case in saved.cases]
+    hypothetical_costs = [case_cost(case, data.pricing) for case in saved.cases]
+    original = [cost for cost in original_costs if cost is not None]
+    hypothetical = [cost for cost in hypothetical_costs if cost is not None]
+    if len(original) != len(saved.cases) or len(hypothetical) != len(saved.cases):
         return {"status": "inconclusive", "reason": "some calls have no token counts"}
     metric = _compare(_mean(original), _mean(hypothetical), Decimal("0.00000001"))
     monthly = _compare(_mean(original) * data.monthly_requests,
@@ -302,7 +303,7 @@ class ChatInput(Schema):
     model: str | None = Field(default=None, max_length=200)
     # Explicit, never inferred from which API keys happen to be set: a request without a
     # provider must not spend a cloud quota.
-    provider: Literal[tuple(sorted(KNOWN_PROVIDERS))] = SIMULATOR
+    provider: ProviderName = SIMULATOR
     temperature: float = Field(default=0.2, ge=0, le=2)
     max_tokens: int = Field(default=1024, ge=1, le=4096)
     stream: bool = False

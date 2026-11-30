@@ -27,7 +27,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Final, List, Literal, Optional, Sequence, get_args
 
 import httpx
 
@@ -37,7 +37,7 @@ from .observability import tracer
 if TYPE_CHECKING:
     from .hook import CaseRecorder
 
-SIMULATOR = "simulator"
+SIMULATOR: Final = "simulator"
 PROVIDERS = {
     # name: (base URL, API-key env vars in order of preference)
     "openai": ("https://api.openai.com/v1", ("OPENAI_API_KEY",)),
@@ -45,9 +45,11 @@ PROVIDERS = {
     "groq": ("https://api.groq.com/openai/v1", ("GROQ_API_KEY",)),
     "openrouter": ("https://openrouter.ai/api/v1", ("OPENROUTER_API_KEY",)),
 }
+ProviderName = Literal["openai", "gemini", "groq", "openrouter", "ollama", "gateway", "simulator"]
 DEFAULT_MODELS = {"openai": "gpt-4o-mini", "gemini": "gemini-3.5-flash-lite", "groq": "openai/gpt-oss-20b",
                   "openrouter": "nvidia/nemotron-3.5-lightning:free", "ollama": "llama3", "gateway": "gpt-4o-mini",
                   SIMULATOR: "offline-simulator"}
+assert set(get_args(ProviderName)) == set(DEFAULT_MODELS), "ProviderName must list every provider"
 # Seconds between calls per provider; free tiers allow roughly 30 (Groq), 10-15 (Gemini) and
 # 20 (OpenRouter) requests per minute. Override with COSTGUARD_MIN_INTERVAL_<PROVIDER>.
 DEFAULT_MIN_INTERVAL = {"groq": 2.5, "gemini": 6.5, "openrouter": 3.5}
@@ -165,7 +167,7 @@ class LLMClient:
 
     def chat_completion(
         self,
-        messages: List[Dict[str, str] | LLMMessage],
+        messages: Sequence[Dict[str, str] | LLMMessage],
         model: Optional[str] = None,
         provider: Optional[str] = None,
         temperature: float = 0.2,
@@ -200,18 +202,23 @@ class LLMClient:
                 result = self._simulate(norm)
 
             latency_ms = round((time.monotonic() - started) * 1000.0, 2)
-            observed = result.prompt_tokens is not None and result.completion_tokens is not None
+            prompt_tokens, completion_tokens = result.prompt_tokens, result.completion_tokens
+            observed = prompt_tokens is not None and completion_tokens is not None
             cost = self._cost(served, model, result) if observed else None
+            usage_source: Literal["provider", "missing"] = "provider" if observed else "missing"
+            # Generation speed excludes time to first token when it is known (streamed calls).
+            generation_ms = latency_ms - result.ttft_ms if result.ttft_ms is not None else latency_ms
+            tokens_per_sec = (round(completion_tokens / (generation_ms / 1000.0), 1)
+                              if completion_tokens is not None and generation_ms > 0 else None)
             truncated = result.finish_reason == "length"
             attributes = {
                 "provider": served, "model": model, "simulated": served == SIMULATOR,
-                "usage_source": "provider" if observed else "missing",
+                "usage_source": usage_source,
                 "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens,
                 "reasoning_tokens": result.reasoning_tokens,
                 "ttft_ms": result.ttft_ms, "cost_usd": cost, "truncated": truncated,
                 "answered": bool(result.content.strip()), "rate_limit_retries": result.retries,
-                "tokens_per_sec": (round(result.completion_tokens / (latency_ms / 1000.0), 1)
-                                   if observed and latency_ms > 0 else None),
+                "tokens_per_sec": tokens_per_sec,
             }
             for key, value in attributes.items():
                 if value is not None:
@@ -223,15 +230,16 @@ class LLMClient:
                 recorder.record_call(
                     provider=served, model=model, input_tokens=result.prompt_tokens,
                     output_tokens=result.completion_tokens, latency_ms=Decimal(str(latency_ms)),
-                    usage_source="provider" if observed else "missing",
+                    usage_source=usage_source,
                 )
 
             return LLMResponse(
                 content=result.content, model=model, provider=served,
                 prompt_tokens=result.prompt_tokens, completion_tokens=result.completion_tokens,
-                total_tokens=(result.prompt_tokens + result.completion_tokens) if observed else None,
+                total_tokens=(prompt_tokens + completion_tokens
+                              if prompt_tokens is not None and completion_tokens is not None else None),
                 latency_ms=latency_ms, ttft_ms=result.ttft_ms, cost_usd=cost,
-                usage_source=attributes["usage_source"], simulated=served == SIMULATOR,
+                usage_source=usage_source, simulated=served == SIMULATOR,
                 requested_provider=requested if served != requested else None,
                 fallback_reason=fallback_reason, finish_reason=result.finish_reason,
                 reasoning=result.reasoning, reasoning_tokens=result.reasoning_tokens,
@@ -301,7 +309,7 @@ class LLMClient:
     def _cost(self, provider: str, model: str, result: _ProviderResult) -> Optional[float]:
         prices = self.pricing.as_map() if self.pricing else {}
         price = prices.get((provider, model))
-        if price is None:
+        if price is None or result.prompt_tokens is None or result.completion_tokens is None:
             return None
         call = ModelCall(provider=provider, model=model, input_tokens=result.prompt_tokens,
                          output_tokens=result.completion_tokens)

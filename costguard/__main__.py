@@ -114,6 +114,8 @@ def main(argv=None) -> int:
                 started, hinted = time.monotonic(), False
                 while True:
                     job = db.get_job(job_id)
+                    if job is None:
+                        raise ValueError(f"job {job_id} disappeared")
                     if job["state"] not in {"queued", "running"}:
                         print(json.dumps(job), flush=True)
                         return 0 if job["state"] == "completed" else 2
@@ -156,11 +158,11 @@ def main(argv=None) -> int:
             _write(args.json_output, json.dumps(result, indent=2))
         elif args.command == "scenario":
             from .api import scenario, ScenarioInput
-            result = scenario(ScenarioInput(artifact_id=args.artifact_id,
+            outcome = scenario(ScenarioInput(artifact_id=args.artifact_id,
                 pricing=PricingCatalog.model_validate(_read(args.pricing)),
                 monthly_requests=args.monthly_requests))
-            print(json.dumps(result, default=lambda value: value.model_dump(mode="json")))
-            if result["status"] == "inconclusive":
+            print(json.dumps(outcome, default=lambda value: value.model_dump(mode="json")))
+            if outcome["status"] == "inconclusive":
                 return 2
     except Exception as exc:
         print(f"CostGuard: {exc}", file=sys.stderr)
