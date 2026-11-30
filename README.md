@@ -146,8 +146,8 @@ PR comment (skipped for fork PRs). Both `fail` and `inconclusive` fail the check
   demos. Reasoning models' hidden reasoning is kept apart from the answer, and answers cut off by
   `max_tokens` are flagged, so an empty reply is never scored as a success. Free tiers are paced per
   provider (`COSTGUARD_MIN_INTERVAL_<PROVIDER>`), and 429s are retried using `Retry-After`. With no
-  provider named, the labelled offline simulator is used, so tests, CI and demos never spend
-  quota by accident.
+  provider named (CLI, demos, `POST /api/v1/llm/chat`, the observability page), the labelled
+  offline simulator is used, so nothing spends quota by accident.
 
   ```bash
   python demo_rag.py --provider ollama --model qwen3.5:4b-q4_K_M --pricing examples/pricing_live.json --timeout 300

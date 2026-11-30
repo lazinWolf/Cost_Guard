@@ -10,7 +10,7 @@
 
 As enterprise software systems rapidly transition toward Large Language Model (LLM) agents and Retrieval-Augmented Generation (RAG) architectures, engineering teams face a critical operational blind spot: **silent economic regression**. Unlike traditional software where code modifications alter CPU, memory, or network utilization deterministically, minor prompt adjustments, context window expansions, or tool-calling loops can cause super-linear billing explosions and catastrophic drops in task completion efficiency without triggering conventional unit test failures.
 
-This paper introduces **CostGuard**, an enterprise-grade economic intelligence, distributed observability, and pre-deployment regression-testing framework for AI workloads. CostGuard pioneers **Outcome Economics**, shifting monitoring from raw cost-per-token to **Effective Cost per Successful Outcome (ECSO)**, mathematically penalizing degraded model reliability and quantifying wasted spend. Furthermore, CostGuard establishes an OpenTelemetry-native hierarchical tracing engine capturing streaming Time-To-First-Token (TTFT), token throughput, and visual span waterfalls, integrated directly into CI/CD regression gates and deployment manifests for Kubernetes and Red Hat OpenShift. In a reproducible case study on the repository's own RAG workload (offline simulator, illustrative prices), widening retrieval from k=2 to k=8 raised retrieval success from 83.3% to 100% yet increased ECSO by 181.7%, and the gate blocked the change with exit code 1.
+This paper introduces **CostGuard**, an enterprise-grade economic intelligence, distributed observability, and pre-deployment regression-testing framework for AI workloads. CostGuard pioneers **Outcome Economics**, shifting monitoring from raw cost-per-token to **Effective Cost per Successful Outcome (ECSO)**, mathematically penalizing degraded model reliability and quantifying wasted spend. Furthermore, CostGuard establishes an OpenTelemetry-native hierarchical tracing engine capturing streaming Time-To-First-Token (TTFT), token throughput, and visual span waterfalls, integrated directly into CI/CD regression gates and deployment manifests for Kubernetes and Red Hat OpenShift. In a reproducible case study on the repository's own RAG workload (offline simulator, illustrative prices), widening retrieval from k=2 to k=8 raised retrieval success from 83.3% to 100% yet increased ECSO by 179.4%, and the gate blocked the change with exit code 1.
 
 ---
 
@@ -164,11 +164,11 @@ simulator's latency is not meaningful.*
 
 | Metric | Baseline ($k=2$) | Candidate ($k=8$) | Delta | Gate impact |
 | :--- | :---: | :---: | :---: | :---: |
-| **Mean input tokens** | 409 | 1,584 | **+287.5%** | Context growth |
-| **Cost per request** | \$0.0000747 | \$0.0002526 | **+238.1%** | Breach (> 25%) |
+| **Mean input tokens** | 404 | 1,555 | **+284.9%** | Context growth |
+| **Cost per request** | \$0.0000740 | \$0.0002481 | **+235.3%** | Breach (> 25%) |
 | **Retrieval success rate** | 83.3% | 100.0% | **+16.7 pts** | Quality gain |
-| **ECSO (\$/success)** | \$0.0000896 | \$0.0002526 | **+181.7%** | **Breach (> 20%)** |
-| **Monthly spend (250k requests)** | \$18.68 | \$63.14 | **+\$44.46/mo** | — |
+| **ECSO (\$/success)** | \$0.0000888 | \$0.0002481 | **+179.4%** | **Breach (> 20%)** |
+| **Monthly spend (250k requests)** | \$18.50 | \$62.01 | **+\$43.51/mo** | — |
 
 **Outcome**: the candidate is better, since every question now retrieves its source document, but
 each success costs 2.8× as much. Cost per request alone would flag the change; ECSO shows that
